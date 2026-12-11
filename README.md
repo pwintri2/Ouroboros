@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/ouroboros-banner.jpg" alt="Ouroboros — Jouw privé AI-brein" width="100%" />
+
 # ⭕ Ouroboros
 
 ### *Jouw privé AI-brein. Volledig lokaal. Volledig van jou.*
