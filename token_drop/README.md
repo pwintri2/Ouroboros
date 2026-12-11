@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../docs/assets/ouroboros-banner.jpg" alt="Ouroboros" width="520" />
+</p>
+
 # Ouroboros Token Drop
 
 Gooi hier je tokenbestanden in en run:
