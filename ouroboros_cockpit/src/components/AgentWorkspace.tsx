@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { backendBaseCandidates, backendUrl } from "../backendUrl";
 import type {
   AgenticEvent,
   AgenticEventsResponse,
@@ -152,10 +153,145 @@ function safeJson(value: unknown, max = 280): string {
   if (value == null) return "";
   try {
     const text = typeof value === "string" ? value : JSON.stringify(value, null, 0);
-    return text.length > max ? `${text.slice(0, max)}…` : text;
+    return text.length > max ? `${text.slice(0, max)}...` : text;
   } catch {
     return String(value).slice(0, max);
   }
+}
+
+type StreamSnapshot = {
+  detected: boolean;
+  label: string;
+  status: string;
+  query: string;
+  chunkCount: number;
+  sourceCount: number;
+  storage: string;
+  taint: string;
+  contentHash: string;
+  redacted: string;
+  fakeSuccess: string;
+  blockReason: string;
+  approvalRequired: string;
+  sourceUrls: string[];
+  dimensions: Array<[string, number]>;
+  preview: string;
+};
+
+const STREAM_TOOLS = new Set(["web_stream_ingest", "memory_stream_query"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStreamEvent(event?: AgenticEvent | null): boolean {
+  return Boolean(event?.tool && STREAM_TOOLS.has(String(event.tool)));
+}
+
+function streamEventLabel(event: AgenticEvent, fallback: string): string {
+  if (event.tool === "web_stream_ingest" && event.event_type === "tool_completed") return "🌊 Bewustzijnsstroom inject";
+  if (event.tool === "web_stream_ingest") return "11D stream ingest";
+  if (event.tool === "memory_stream_query") return "11D stream query";
+  return fallback;
+}
+
+function streamSnapshotFromEvent(event?: AgenticEvent | null): StreamSnapshot {
+  if (!isStreamEvent(event)) return emptyStreamSnapshot();
+  const payload = isRecord(event?.payload) ? event.payload : {};
+  const summary = isRecord(payload.summary) ? payload.summary : {};
+  const result = isRecord(summary.result) ? summary.result : isRecord(payload.result) ? payload.result : summary;
+  const storage = isRecord(result.storage)
+    ? result.storage
+    : isRecord(result.storage_status)
+      ? result.storage_status
+      : {};
+  const metadata11d = isRecord(result.metadata_11d)
+    ? result.metadata_11d
+    : isRecord(summary.metadata_11d)
+      ? summary.metadata_11d
+      : {};
+  const chunks = Array.isArray(result.chunks)
+    ? result.chunks
+    : Array.isArray(result.matches)
+      ? result.matches.map((item) => (isRecord(item) ? item.chunk : null)).filter(Boolean)
+      : [];
+  const firstChunk = chunks.find(isRecord) ?? {};
+  const dimensionsRecord = isRecord(firstChunk.dimensions) ? firstChunk.dimensions : {};
+  const sourceUrls = Array.isArray(result.source_urls)
+    ? result.source_urls.map(String)
+    : Array.isArray(firstChunk.source_urls)
+      ? firstChunk.source_urls.map(String)
+      : [];
+  const dimensions = Object.entries(dimensionsRecord)
+    .map(([key, value]) => [key, Number(value)] as [string, number])
+    .filter(([, value]) => Number.isFinite(value));
+  const status = String(result.status ?? payload.result_status ?? event?.status ?? "");
+  return {
+    detected: true,
+    label: event?.tool === "web_stream_ingest" ? "Bewustzijnsstroom inject" : "Stream query",
+    status: status || "unknown",
+    query: String(result.query ?? firstChunk.query ?? ""),
+    chunkCount: Number(result.chunk_count ?? result.count ?? chunks.length ?? 0),
+    sourceCount: sourceUrls.length,
+    storage: String(storage.storage_target ?? storage.primary ?? storage.status ?? "—"),
+    taint: String(metadata11d.taint ?? firstChunk.taint ?? "untrusted_web"),
+    contentHash: String(firstChunk.content_hash ?? ""),
+    redacted: String(result.redacted ?? firstChunk.redacted ?? "—"),
+    fakeSuccess: String(result.fake_success ?? firstChunk.fake_success ?? payload.fake_success ?? false),
+    blockReason: String(result.reason ?? payload.reason ?? ""),
+    approvalRequired: String(result.approval_required ?? payload.approval_required ?? false),
+    sourceUrls,
+    dimensions,
+    preview: String(firstChunk.text ?? ""),
+  };
+}
+
+function emptyStreamSnapshot(): StreamSnapshot {
+  return {
+    detected: false,
+    label: "",
+    status: "off",
+    query: "",
+    chunkCount: 0,
+    sourceCount: 0,
+    storage: "—",
+    taint: "—",
+    contentHash: "",
+    redacted: "—",
+    fakeSuccess: "false",
+    blockReason: "",
+    approvalRequired: "false",
+    sourceUrls: [],
+    dimensions: [],
+    preview: "",
+  };
+}
+
+async function fetchAgenticJson<T>(backend: string, path: string, init?: RequestInit): Promise<T> {
+  const bases = backendBaseCandidates(backend);
+  let lastMessage = "";
+  for (let index = 0; index < bases.length; index += 1) {
+    const response = await fetch(backendUrl(bases[index], path), init);
+    const text = await response.text();
+    let data: unknown = {};
+    let parsedJson = true;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      parsedJson = false;
+      data = { raw: text };
+    }
+    if (!parsedJson && index < bases.length - 1) {
+      lastMessage = `HTTP ${response.status}: backend gaf geen JSON terug`;
+      continue;
+    }
+    if (response.ok) return data as T;
+    const body = typeof data === "object" && data !== null && "raw" in data ? String((data as { raw?: unknown }).raw ?? "") : "";
+    lastMessage = `HTTP ${response.status}${body ? `: ${body.slice(0, 140)}` : ""}`;
+    if (response.status === 404 && index < bases.length - 1) continue;
+    throw new Error(lastMessage);
+  }
+  throw new Error(lastMessage || "geen backend-kandidaat beschikbaar");
 }
 
 export function AgentWorkspace(props: AgentWorkspaceProps) {
@@ -179,6 +315,8 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [planMode, setPlanMode] = useState<"act" | "plan">("act");
   const [prompt, setPrompt] = useState<string>(defaultPrompt);
+  const [inlineApprovalInput, setInlineApprovalInput] = useState("");
+  const [inlineApprovalTouched, setInlineApprovalTouched] = useState(false);
   const [error, setError] = useState<string>("");
   const [policySummary, setPolicySummary] = useState<{
     allowCount: number;
@@ -192,12 +330,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
 
   const fetchSessions = useCallback(async () => {
     try {
-      const response = await fetch(`${backend}/api/ouroboros/agentic/sessions?limit=40`);
-      if (!response.ok) {
-        setError(`Kon sessies niet ophalen (${response.status}).`);
-        return;
-      }
-      const data = (await response.json()) as AgenticSessionsResponse;
+      const data = await fetchAgenticJson<AgenticSessionsResponse>(backend, "/api/ouroboros/agentic/sessions?limit=40");
       const list = data.sessions ?? [];
       setSessions(list);
       setError("");
@@ -206,16 +339,17 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
         return list.length > 0 ? list[0].session_id : null;
       });
     } catch (exc) {
-      setError(`Sessies fetch faalde: ${(exc as Error).message}`);
+      setError(`Kon sessies niet ophalen: ${(exc as Error).message}`);
     }
   }, [backend]);
 
   const fetchEvents = useCallback(
     async (sessionId: string) => {
       try {
-        const response = await fetch(`${backend}/api/ouroboros/agentic/sessions/${encodeURIComponent(sessionId)}/events?limit=400`);
-        if (!response.ok) return;
-        const data = (await response.json()) as AgenticEventsResponse;
+        const data = await fetchAgenticJson<AgenticEventsResponse>(
+          backend,
+          `/api/ouroboros/agentic/sessions/${encodeURIComponent(sessionId)}/events?limit=400`,
+        );
         setEvents(data.events ?? []);
       } catch {
         // swallow; next poll will retry
@@ -226,9 +360,10 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
 
   const fetchPolicy = useCallback(async () => {
     try {
-      const response = await fetch(`${backend}/api/ouroboros/agentic/policy/commands`);
-      if (!response.ok) return;
-      const data = (await response.json()) as { policy?: { active_allow_patterns?: string[]; active_deny_patterns?: string[] } };
+      const data = await fetchAgenticJson<{ policy?: { active_allow_patterns?: string[]; active_deny_patterns?: string[] } }>(
+        backend,
+        "/api/ouroboros/agentic/policy/commands",
+      );
       const policy = data.policy ?? {};
       setPolicySummary({
         allowCount: (policy.active_allow_patterns ?? []).length,
@@ -279,6 +414,12 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
     () => events.find((event) => event.tool === "memory_search"),
     [events],
   );
+  const streamEvent = useMemo(
+    () => [...events].reverse().find((event) => isStreamEvent(event)) ?? null,
+    [events],
+  );
+  const streamSnapshot = useMemo(() => streamSnapshotFromEvent(streamEvent), [streamEvent]);
+  const selectedStreamSnapshot = useMemo(() => streamSnapshotFromEvent(selectedEvent), [selectedEvent]);
   const awaitingApprovalEvent = useMemo(
     () => events.find((event) => event.event_type === "tool_awaiting_approval"),
     [events],
@@ -307,7 +448,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
   const cancelSession = useCallback(async () => {
     if (!selectedId) return;
     try {
-      await fetch(`${backend}/api/ouroboros/agentic/sessions/${encodeURIComponent(selectedId)}/cancel`, {
+      await fetchAgenticJson<unknown>(backend, `/api/ouroboros/agentic/sessions/${encodeURIComponent(selectedId)}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reason: "cockpit_cancel" }),
@@ -446,6 +587,9 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
                   <span className="agent-chip agent-tone-neutral">
                     Brave: {braveEvent ? "gebruikt" : "niet gebruikt"}
                   </span>
+                  <span className={`agent-chip ${streamSnapshot.detected ? "agent-tone-info" : "agent-tone-neutral"}`}>
+                    11D Stream: {streamSnapshot.detected ? `${streamSnapshot.status} · ${streamSnapshot.chunkCount}` : "off"}
+                  </span>
                   {selectedSession.loop_warning && (
                     <span className="agent-chip agent-tone-warn">loop warning</span>
                   )}
@@ -460,19 +604,69 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
           </div>
 
           {awaitingApprovalEvent && (
-            <div className="agent-approval-banner">
+            <div className="agent-approval-banner" role="status" aria-live="polite">
               <ShieldAlert size={16} />
-              <div>
+              <div style={{ flex: 1 }}>
                 <strong>Wacht op {approvalPhrase}.</strong>
                 <span>
-                  Tool {awaitingApprovalEvent.tool ?? "?"} is geblokkeerd. Typ exact <code>{approvalPhrase}</code> en stuur opnieuw.
+                  Tool {awaitingApprovalEvent.tool ?? "?"} is geblokkeerd. Bevestig inline met exact <code>{approvalPhrase}</code>.
                 </span>
+                <form
+                  style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    setInlineApprovalTouched(true);
+                    if (inlineApprovalInput.trim() !== approvalPhrase) return;
+                    if (!approvalReady) onRequestApproval();
+                    const resumePrompt = selectedSession?.goal
+                      ? `${approvalPhrase} ${selectedSession.goal}`
+                      : approvalPhrase;
+                    setInlineApprovalInput("");
+                    setInlineApprovalTouched(false);
+                    void onSubmit({
+                      prompt: resumePrompt,
+                      planMode: "act",
+                      sessionId: `agentic_workspace_${Date.now()}`,
+                    });
+                  }}
+                >
+                  <label htmlFor="inline-akkoord-input" style={{ fontSize: 12 }}>
+                    Bevestiging:
+                  </label>
+                  <input
+                    id="inline-akkoord-input"
+                    type="text"
+                    value={inlineApprovalInput}
+                    placeholder={approvalPhrase}
+                    aria-invalid={inlineApprovalTouched && inlineApprovalInput.trim() !== approvalPhrase ? "true" : "false"}
+                    onBlur={() => setInlineApprovalTouched(true)}
+                    onChange={(event) => setInlineApprovalInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+                        event.preventDefault();
+                      }
+                    }}
+                    style={{ maxWidth: 150 }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || inlineApprovalInput.trim() !== approvalPhrase}
+                  >
+                    Bevestig &amp; hervat
+                  </button>
+                  {!approvalReady && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInlineApprovalInput(approvalPhrase);
+                        onRequestApproval();
+                      }}
+                    >
+                      Vul {approvalPhrase}
+                    </button>
+                  )}
+                </form>
               </div>
-              {!approvalReady && (
-                <button type="button" onClick={onRequestApproval}>
-                  Vul Akkoord
-                </button>
-              )}
             </div>
           )}
 
@@ -508,6 +702,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
                 icon: <CircleDot size={14} />,
               };
               const tone = meta.tone;
+              const label = streamEventLabel(event, meta.label);
               const isActive = (selectedEvent && selectedEvent.event_id === event.event_id) ? "active" : "";
               return (
                 <article
@@ -517,7 +712,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
                 >
                   <div className="agent-event-head">
                     <span className={`agent-event-icon ${classNamesForTone(tone)}`}>{meta.icon}</span>
-                    <strong>{meta.label}</strong>
+                    <strong>{label}</strong>
                     {event.tool && <span className="agent-event-tool">{event.tool}</span>}
                     {event.status && <span className="agent-event-status">{event.status}</span>}
                     <em>
@@ -579,6 +774,60 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
                 <dt>Approval</dt>
                 <dd>{selectedEvent.approval_required ? "vereist" : "—"}</dd>
               </dl>
+              {selectedStreamSnapshot.detected && (
+                <section className="agent-stream-inspector">
+                  <h4>11D Stream</h4>
+                  <dl className="agent-inspector-grid">
+                    <dt>Status</dt>
+                    <dd>{selectedStreamSnapshot.status}</dd>
+                    <dt>Query</dt>
+                    <dd>{selectedStreamSnapshot.query || "—"}</dd>
+                    <dt>Chunks</dt>
+                    <dd>{selectedStreamSnapshot.chunkCount}</dd>
+                    <dt>Sources</dt>
+                    <dd>{selectedStreamSnapshot.sourceCount}</dd>
+                    <dt>Storage</dt>
+                    <dd>{selectedStreamSnapshot.storage}</dd>
+                    <dt>Taint</dt>
+                    <dd>{selectedStreamSnapshot.taint}</dd>
+                    <dt>Hash</dt>
+                    <dd>{selectedStreamSnapshot.contentHash || "—"}</dd>
+                    <dt>Redaction</dt>
+                    <dd>{selectedStreamSnapshot.redacted}</dd>
+                    <dt>fake_success</dt>
+                    <dd>{selectedStreamSnapshot.fakeSuccess}</dd>
+                    <dt>Akkoord</dt>
+                    <dd>{selectedStreamSnapshot.approvalRequired === "true" ? "vereist" : "niet vereist"}</dd>
+                    {selectedStreamSnapshot.blockReason && (
+                      <>
+                        <dt>Block</dt>
+                        <dd>{selectedStreamSnapshot.blockReason}</dd>
+                      </>
+                    )}
+                  </dl>
+                  {selectedStreamSnapshot.dimensions.length > 0 && (
+                    <div className="agent-stream-dimensions">
+                      {selectedStreamSnapshot.dimensions.map(([name, value]) => (
+                        <div key={name} className="agent-stream-dimension">
+                          <span>{name}</span>
+                          <meter min="0" max="1" value={Math.max(0, Math.min(value, 1))} />
+                          <em>{value.toFixed(2)}</em>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {selectedStreamSnapshot.sourceUrls.length > 0 && (
+                    <ul className="agent-stream-source-list">
+                      {selectedStreamSnapshot.sourceUrls.slice(0, 6).map((url) => (
+                        <li key={url}>{url}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {selectedStreamSnapshot.preview && (
+                    <pre className="agent-stream-preview">{selectedStreamSnapshot.preview}</pre>
+                  )}
+                </section>
+              )}
               <h4>Payload</h4>
               <pre>{JSON.stringify(selectedEvent.payload ?? {}, null, 2)}</pre>
             </>
@@ -601,6 +850,8 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
               <ul>
                 <li>Brave Search: <em>{braveEvent ? "gebruikt" : "niet gebruikt"}</em></li>
                 <li>Memory Search: <em>{memoryEvent ? "geraadpleegd" : "—"}</em></li>
+                <li>11D Stream: <em>{streamSnapshot.detected ? `${streamSnapshot.status} / ${streamSnapshot.storage}` : "off"}</em></li>
+                <li>Stream chunks: <em>{streamSnapshot.chunkCount}</em></li>
                 <li>Loop warning: <em>{selectedSession.loop_warning ? "ja" : "nee"}</em></li>
                 <li>Loop blocked: <em>{selectedSession.loop_blocked ? "ja" : "nee"}</em></li>
               </ul>

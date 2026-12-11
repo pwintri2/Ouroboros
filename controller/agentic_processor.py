@@ -104,6 +104,7 @@ AGENT_TOOL_DISPATCH_OVERRIDES = {
 }
 EXTERNAL_TOOLS = {
     "brave_search",
+    "web_stream_ingest",
     "ns_travel_advice",
     "ov9292_travel_advice",
     "browser_research",
@@ -496,6 +497,19 @@ class AgenticProcessor:
             "fake_success": False,
         }
 
+    def _is_production_ollama_backend(self) -> bool:
+        if (self.provider or "ollama") != "ollama":
+            return False
+        if getattr(self.planner, "_is_local_ollama_planner", False):
+            return True
+        if self.planner is not None:
+            return False
+        try:
+            from controller.ollama_client import OllamaClient as _RealOllamaClient
+            return isinstance(self.ollama, _RealOllamaClient)
+        except Exception:
+            return False
+
     def plan(
         self,
         goal: str,
@@ -509,10 +523,22 @@ class AgenticProcessor:
         ziel_policy: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         policy = dict(ziel_policy or load_ziel_policy())
-        prompt = self._planning_prompt(goal, approval=approval, tool_catalog=tool_catalog, pocket_context=pocket_context, ziel_policy=policy)
-        raw = self._call_llm(prompt, system_prompt=self._planning_system_prompt(system_prompt, ziel_policy=policy), model=model, history=history)
-        parsed = _parse_plan(raw)
-        planner = {"source": "llm", "raw_preview": str(raw)[:1200], "ziel_policy": compact_ziel_policy(policy)}
+        plan_model = model
+        is_real_ollama = self._is_production_ollama_backend()
+        fast_planner_enabled = str(os.getenv("WINTRIP_AGENTIC_FAST_PLANNER", "1")).strip().lower() not in {"0", "false", "no", "off"}
+        fast_steps = self._heuristic_plan(goal, approval=approval) if (is_real_ollama and fast_planner_enabled) else []
+        if fast_steps and _without_prompt_understanding_only(fast_steps):
+            parsed = fast_steps
+            planner = {"source": "fast_deterministic", "planner_model": "heuristic", "raw_preview": "", "ziel_policy": compact_ziel_policy(policy)}
+        else:
+            if is_real_ollama and fast_planner_enabled:
+                fast_model = str(os.getenv("WINTRIP_AGENTIC_PLANNER_MODEL", "phi3:latest")).strip()
+                if fast_model:
+                    plan_model = fast_model
+            prompt = self._planning_prompt(goal, approval=approval, tool_catalog=tool_catalog, pocket_context=pocket_context, ziel_policy=policy)
+            raw = self._call_llm(prompt, system_prompt=self._planning_system_prompt(system_prompt, ziel_policy=policy), model=plan_model, history=history)
+            parsed = _parse_plan(raw)
+            planner = {"source": "llm", "planner_model": str(plan_model or ""), "raw_preview": str(raw)[:1200], "ziel_policy": compact_ziel_policy(policy)}
         if not parsed:
             parsed = self._heuristic_plan(goal, approval=approval)
             planner["source"] = "heuristic_fallback"
@@ -758,18 +784,44 @@ class AgenticProcessor:
         system_prompt: str | None,
         history: Sequence[Mapping[str, Any]],
     ) -> str:
-        summary = _execution_summary(state)
-        prompt = (
-            "Vat deze agentische sessie in het Nederlands samen. "
-            "Gebruik alleen uitgevoerde toolresultaten en de 11D-pocket context. "
-            "Noem approval-blokkades expliciet en claim geen sociale, mail- of shellactie die niet werkelijk is uitgevoerd. "
-            "Voor trein/OV-tijden zijn ns_travel_advice en ov9292_travel_advice alleen leidend wanneer authoritative=true uit zichtbare officiële plannerdata of expliciete opt-in API komt. "
-            "Als authoritative=true ontbreekt, noem dan geen exacte vertrek- of aankomsttijden; geef de officiële plannerlink en zeg wat er ontbreekt.\n\n"
-            "Voor VPS deploy/sync is vps_sync_preview de verplichte eerste stap; claim geen deploy als alleen preview, blocked of error is teruggekomen.\n\n"
-            "Wanneer agentic_ecosystem_context is gebruikt, benoem concreet welke lokale DeepSeek/Atlas patronen de route verrijken, zonder te claimen dat hun runtimes zelf zijn gestart.\n\n"
-            "Quantum Foam Field is tijdelijk: bij collapse_event=true is de essentie samengevat en het veld opgeruimd; claim dan niet dat het actief blijft.\n\n"
-            f"Doel:\n{goal}\n\nSessie:\n{summary}"
-        )
+        is_prod_ollama = self._is_production_ollama_backend()
+        if is_prod_ollama:
+            max_summary = int(os.getenv("WINTRIP_AGENTIC_SYNTHESIS_MAX_CHARS", "2400"))
+            summary = _compact_execution_summary(state, max_chars=max_summary if max_summary > 0 else 2400)
+            used_tools = {str((s or {}).get("tool") or "") for s in (state.get("steps") or []) if isinstance(s, Mapping)}
+            extra_rules: list[str] = []
+            if used_tools & {"ns_travel_advice", "ov9292_travel_advice"}:
+                extra_rules.append(
+                    "Voor trein/OV-tijden zijn ns_travel_advice en ov9292_travel_advice alleen leidend bij authoritative=true; geef anders de officiële plannerlink."
+                )
+            if any("vps" in t for t in used_tools):
+                extra_rules.append(
+                    "Voor VPS deploy/sync is vps_sync_preview de eerste stap; claim geen deploy als alleen preview/blocked/error terugkwam."
+                )
+            if "agentic_ecosystem_context" in used_tools:
+                extra_rules.append(
+                    "Benoem bij agentic_ecosystem_context alleen de lokale patronen, zonder te claimen dat externe runtimes zijn gestart."
+                )
+            extra_block = ("\n" + "\n".join(extra_rules) + "\n") if extra_rules else ""
+            prompt = (
+                "Vat deze agentische sessie concreet in het Nederlands samen. "
+                "Gebruik alleen de uitgevoerde toolresultaten hieronder. "
+                "Noem approval-blokkades expliciet en claim geen actie, bestand of uitkomst die niet werkelijk is uitgevoerd."
+                f"{extra_block}\n\nDoel:\n{goal}\n\nResultaten:\n{summary}"
+            )
+        else:
+            summary = _execution_summary(state)
+            prompt = (
+                "Vat deze agentische sessie in het Nederlands samen. "
+                "Gebruik alleen uitgevoerde toolresultaten en de 11D-pocket context. "
+                "Noem approval-blokkades expliciet en claim geen sociale, mail- of shellactie die niet werkelijk is uitgevoerd. "
+                "Voor trein/OV-tijden zijn ns_travel_advice en ov9292_travel_advice alleen leidend wanneer authoritative=true uit zichtbare officiële plannerdata of expliciete opt-in API komt. "
+                "Als authoritative=true ontbreekt, noem dan geen exacte vertrek- of aankomsttijden; geef de officiële plannerlink en zeg wat er ontbreekt.\n\n"
+                "Voor VPS deploy/sync is vps_sync_preview de verplichte eerste stap; claim geen deploy als alleen preview, blocked of error is teruggekomen.\n\n"
+                "Wanneer agentic_ecosystem_context is gebruikt, benoem concreet welke lokale DeepSeek/Atlas patronen de route verrijken, zonder te claimen dat hun runtimes zelf zijn gestart.\n\n"
+                "Quantum Foam Field is tijdelijk: bij collapse_event=true is de essentie samengevat en het veld opgeruimd; claim dan niet dat het actief blijft.\n\n"
+                f"Doel:\n{goal}\n\nSessie:\n{summary}"
+            )
         raw = self._call_llm(prompt, system_prompt=self._synthesis_system_prompt(system_prompt), model=model, history=history)
         text = str(raw or "").strip()
         travel_appendix = _travel_tool_appendix(state)
@@ -1007,6 +1059,7 @@ class AgenticProcessor:
         explicit_web = _explicit_web_requested(goal)
         needs_self_improvement_plan = _needs_self_improvement_plan(goal)
         needs_agentic_ecosystem = _needs_agentic_ecosystem_context(goal) or needs_self_improvement_plan
+        needs_stream_11d = _needs_stream_11d_context(goal)
         connector_step = _connector_step_for_goal(goal)
 
         if connector_step:
@@ -1102,7 +1155,46 @@ class AgenticProcessor:
                 )
                 applied.append("inserted_self_training_plan")
 
-        if _needs_current_web_context(goal):
+        if needs_stream_11d:
+            if not _has_tool(guarded, "memory_search"):
+                guarded.insert(
+                    0,
+                    {
+                        "tool": "memory_search",
+                        "args": {"query": goal, "limit": 5},
+                        "reason": "guardrail: eerst lokaal geheugen voor 11D stream context.",
+                    },
+                )
+                applied.append("inserted_memory_search")
+            elif str(guarded[0].get("tool") or "") != "memory_search":
+                memory_index = next((index for index, step in enumerate(guarded) if str(step.get("tool") or "") == "memory_search"), -1)
+                if memory_index > 0:
+                    guarded.insert(0, guarded.pop(memory_index))
+                    applied.append("moved_memory_search_first")
+            if not _has_tool(guarded, "memory_stream_query"):
+                insert_at = 1 if guarded and str(guarded[0].get("tool") or "") == "memory_search" else 0
+                guarded.insert(
+                    insert_at,
+                    {
+                        "tool": "memory_stream_query",
+                        "args": {"query": _stream_query_for_goal(goal), "limit": 5, "filters": {"source_type": "web_stream"}},
+                        "reason": "guardrail: 11D stream memory eerst queryen voor injecteerbare chunks.",
+                    },
+                )
+                applied.append("inserted_memory_stream_query")
+            if not _has_tool(guarded, "web_stream_ingest") and (_explicit_web_requested(goal) or _needs_current_web_context(goal)):
+                insert_at = 2 if _has_tool(guarded, "memory_stream_query") else 1
+                guarded.insert(
+                    insert_at,
+                    {
+                        "tool": "web_stream_ingest",
+                        "args": {"query": _stream_query_for_goal(goal), "limit": 5, "llm_context": True, "store": True},
+                        "reason": "guardrail: expliciete 11D/webstream vraag mag read-only Brave context in stream-memory leggen.",
+                    },
+                )
+                applied.append("inserted_web_stream_ingest")
+
+        if _needs_current_web_context(goal) and not needs_stream_11d:
             if not _has_tool(guarded, "memory_search"):
                 guarded.insert(
                     0,
@@ -1234,13 +1326,17 @@ class AgenticProcessor:
         connector_step = _connector_step_for_goal(goal)
         if connector_step:
             return [connector_step][: self.max_steps]
+        if _needs_stream_11d_context(goal):
+            steps.append({"tool": "memory_stream_query", "args": {"query": _stream_query_for_goal(goal), "limit": 5, "filters": {"source_type": "web_stream"}}})
+            if _explicit_web_requested(goal) or _needs_current_web_context(goal):
+                steps.append({"tool": "web_stream_ingest", "args": {"query": _stream_query_for_goal(goal), "limit": 5, "llm_context": True, "store": True}})
         if browser_url:
             steps.append({"tool": "browser_open_url", "args": {"url": browser_url, "prefer_bridge": True}})
         if _needs_transit_web_context(lowered) and not browser_url:
             steps.append({"tool": _transit_tool_for_goal(goal), "args": _transit_args_for_goal(goal)})
             if _explicit_web_requested(goal):
                 steps.append({"tool": "brave_search", "args": {"query": _web_query_for_goal(goal), "limit": 3, "llm_context": True}})
-        elif _needs_current_web_context(goal):
+        elif _needs_current_web_context(goal) and not _needs_stream_11d_context(goal):
             steps.append({"tool": "brave_search", "args": {"query": _web_query_for_goal(goal), "limit": 5, "llm_context": True}})
         if _needs_agentic_ecosystem_context(goal):
             steps.append({"tool": "agentic_ecosystem_context", "args": {"goal": goal, "prefer_bridge": True}})
@@ -1298,6 +1394,7 @@ class AgenticProcessor:
             "Maak een veilig JSON-plan voor Agentic Core. Geef uitsluitend JSON terug: "
             '[{"tool":"tool_name","args":{...},"reason":"kort"}]. '
             "Gebruik memory_search eerst wanneer nuttig. Gebruik brave_search voor actuele internetvragen. "
+            "Gebruik memory_stream_query en daarna eventueel web_stream_ingest voor expliciete 11D stream of bewustzijnsstroom-vragen; dit is read-only web/context ingest met untrusted_web taint, geen bewustzijnsclaim. "
             "Gebruik ns_travel_advice voor NS/trein-vragen en ov9292_travel_advice voor 9292/bus/tram/metro/reisplanner via officiële plannerpagina's; Brave-snippets zijn niet betrouwbaar genoeg voor exacte OV-tijden. "
             "Gebruik gmail_status/gmail_search voor Gmail status/read-only search, google_drive_status/google_drive_list voor Drive status/read-only listing, github_status/github_repo/github_search_repositories voor publieke GitHub reads, en vps_status/vps_login_check/vps_sync_preview/vps_sync_execute voor VPS deploys. VPS sync/deploy gewone chat moet altijd eerst vps_sync_preview gebruiken; vps_sync_execute mag alleen na exacte Akkoord en nooit als success worden gefaket. Gmail search en Drive list vereisen exact Akkoord; GitHub writes/issues/pushes ontbreken. Gebruik connector_intent_preview alleen voor muterende connectoracties die geen first-class tool hebben. "
             "Gebruik vps_ui_sync_preview/vps_ui_sync_execute voor gebouwde Cockpit UI deploys en chroma_sync_status/chroma_sync_preview/chroma_sync_execute voor Chroma merges. Chroma execute en UI execute vereisen exact Akkoord en mogen geen raw documenten of secrets teruggeven. "
@@ -1580,6 +1677,13 @@ def _tool_alias(tool: str) -> str:
         "browser_open": "browser_open_url",
         "search": "brave_search",
         "web_search": "brave_search",
+        "stream_query": "memory_stream_query",
+        "memory_stream": "memory_stream_query",
+        "stream_memory": "memory_stream_query",
+        "11d_query": "memory_stream_query",
+        "stream_ingest": "web_stream_ingest",
+        "web_stream": "web_stream_ingest",
+        "11d_ingest": "web_stream_ingest",
         "travel_advice": "ns_travel_advice",
         "train_schedule": "ns_travel_advice",
         "reisplanner": "ns_travel_advice",
@@ -1659,6 +1763,15 @@ def _repair_empty_goal_args(steps: list[dict[str, Any]], goal: str) -> tuple[lis
                 applied.append("filled_brave_search_query")
             if query and not str(clean_args.get("query") or "").strip():
                 clean_args["query"] = str(query)
+        elif tool in {"memory_stream_query", "web_stream_ingest"}:
+            query = _first_nonempty_arg(clean_args, ("query", "prompt", "text", "input", "goal", "task"))
+            if not query:
+                query = _stream_query_for_goal(goal)
+                applied.append(f"filled_{tool}_query")
+            if query and not str(clean_args.get("query") or "").strip():
+                clean_args["query"] = str(query)
+            if tool == "memory_stream_query" and not isinstance(clean_args.get("filters"), dict):
+                clean_args["filters"] = {"source_type": "web_stream"}
         clean["args"] = clean_args
         repaired.append(clean)
     return repaired, applied
@@ -1802,6 +1915,43 @@ def _needs_current_web_context(goal: str) -> bool:
     if any(marker in lowered for marker in local_markers) and not any(marker in lowered for marker in ("nieuws", "news", "research")):
         return False
     return temporal_or_research
+
+
+def _needs_stream_11d_context(goal: str) -> bool:
+    lowered = str(goal or "").lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "/11d",
+            "11d stream",
+            "stream 11d",
+            "web_stream",
+            "web stream",
+            "stream_query",
+            "stream query",
+            "memory_stream",
+            "bewustzijnsstroom",
+            "bewustzijns stroom",
+        )
+    )
+
+
+def _stream_query_for_goal(goal: str) -> str:
+    text = str(goal or "").strip()
+    match = re.search(r"/11d\[([^\]]+)\]", text, re.IGNORECASE)
+    if match:
+        try:
+            from controller.stream_11d_contract import parse_11d_slash
+
+            parsed = parse_11d_slash(match.group(1))
+            query = str(parsed.get("query") or "").strip()
+            if query:
+                return query
+        except Exception:
+            pass
+    cleaned = re.sub(r"(?i)/?11d|\bbewustzijnsstroom\b|\bweb[_ -]?stream\b|\bstream[_ -]?query\b", " ", text)
+    cleaned = " ".join(cleaned.replace("[", " ").replace("]", " ").replace(":", " ").split())
+    return cleaned[:400] or text[:400]
 
 
 def _explicit_web_requested(goal: str) -> bool:
@@ -2311,6 +2461,50 @@ def _execution_summary(state: Mapping[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2, default=str)[:14000]
 
 
+def _compact_execution_summary(state: Mapping[str, Any], *, max_chars: int = 2400) -> str:
+    """Build a compact, tool-output-first summary for fast CPU-local synthesis.
+
+    Unlike slicing _execution_summary() JSON from the front (which would drop the
+    actual tool outputs behind provenance/plan metadata), this puts every executed
+    tool's status and real stdout/stderr/reason first.
+    """
+    lines: list[str] = [
+        f"Status: {state.get('status') or 'unknown'} | approval_required={bool(state.get('approval_required'))}"
+    ]
+    if state.get("reason"):
+        lines.append(f"Reden: {str(state.get('reason'))[:240]}")
+    raw_steps = [s for s in (state.get("steps") or []) if isinstance(s, Mapping)]
+    primary_count = max(1, sum(1 for s in raw_steps if str(s.get("tool") or "") != "memory_search"))
+    primary_budget = max(500, min(1600, (max_chars - 500) // primary_count))
+    for step in raw_steps:
+        tool = str(step.get("tool") or "unknown")
+        status = str(step.get("status") or "unknown")
+        args = step.get("args") if isinstance(step.get("args"), Mapping) else {}
+        result = step.get("result") if isinstance(step.get("result"), Mapping) else {}
+        arg_preview = ", ".join(f"{k}={str(v)[:60]}" for k, v in list(args.items())[:4])
+        lines.append(f"\n[Stap {step.get('index')} | {tool} ({arg_preview}) -> {status}]")
+        if result.get("approval_status"):
+            lines.append(f"approval_status: {result.get('approval_status')}")
+        if result.get("reason"):
+            lines.append(f"reason: {str(result.get('reason'))[:240]}")
+        budget = 320 if tool == "memory_search" and len(raw_steps) > 1 else primary_budget
+        stdout = str(result.get("stdout") or "").strip()
+        if stdout:
+            if len(stdout) > budget:
+                stdout = stdout[:budget].rstrip() + "\n...(ingekort)"
+            lines.append(f"stdout:\n{stdout}")
+        stderr = str(result.get("stderr") or "").strip()
+        if stderr:
+            lines.append(f"stderr: {stderr[:240]}")
+        if tool == "agentic_ecosystem_context" and result.get("result"):
+            eco = json.dumps(result.get("result"), ensure_ascii=False, default=str)
+            lines.append(f"ecosystem: {eco[:400]}")
+    out = "\n".join(lines)
+    if len(out) > max_chars:
+        out = out[:max_chars].rstrip() + "\n...(ingekort)"
+    return out
+
+
 def _build_provenance(state: Mapping[str, Any]) -> dict[str, Any]:
     steps = [step for step in state.get("steps") or [] if isinstance(step, Mapping)]
     plan = [step for step in state.get("plan") or [] if isinstance(step, Mapping)]
@@ -2321,6 +2515,8 @@ def _build_provenance(state: Mapping[str, Any]) -> dict[str, Any]:
         for step in steps
     ]
     brave_steps = [step for step in steps if str(step.get("tool") or "") == "brave_search"]
+    stream_ingest_steps = [step for step in steps if str(step.get("tool") or "") == "web_stream_ingest"]
+    stream_query_steps = [step for step in steps if str(step.get("tool") or "") == "memory_stream_query"]
     agentic_ecosystem_steps = [step for step in steps if str(step.get("tool") or "") == "agentic_ecosystem_context"]
     agentic_ecosystem_sources = _agentic_sources_from_steps(agentic_ecosystem_steps)
     external_tools_used = _unique(tool for tool in tools_used if tool in EXTERNAL_TOOLS)
@@ -2357,6 +2553,11 @@ def _build_provenance(state: Mapping[str, Any]) -> dict[str, Any]:
         "blocked_tools": blocked_tools,
         "brave_search_used": bool(brave_steps),
         "brave_search_success": any(str(step.get("status") or "") == "success" for step in brave_steps),
+        "stream_11d_used": bool(stream_ingest_steps or stream_query_steps),
+        "web_stream_ingest_used": bool(stream_ingest_steps),
+        "web_stream_ingest_success": any(str(step.get("status") or "") == "success" for step in stream_ingest_steps),
+        "memory_stream_query_used": bool(stream_query_steps),
+        "memory_stream_query_success": any(str(step.get("status") or "") == "success" for step in stream_query_steps),
         "agentic_ecosystem_used": bool(agentic_ecosystem_steps),
         "agentic_ecosystem_sources": agentic_ecosystem_sources,
         "pocket_observe_status": summarize_mapping_status(state.get("pocket_observe")),
@@ -2423,6 +2624,14 @@ def _audit_header(state: Mapping[str, Any]) -> str:
     brave = "gebruikt" if provenance["brave_search_used"] else "niet gebruikt"
     if provenance["brave_search_used"] and not provenance["brave_search_success"]:
         brave = "geprobeerd, geen succesvolle Brave-output"
+    stream_11d = ""
+    if provenance.get("stream_11d_used"):
+        parts = []
+        if provenance.get("memory_stream_query_used"):
+            parts.append("query")
+        if provenance.get("web_stream_ingest_used"):
+            parts.append("ingest")
+        stream_11d = "11D Stream: " + "+".join(parts)
     tools = provenance["tool_path"] or "geen toolstappen uitgevoerd"
     pocket = f"{provenance['pocket_processed_steps']}/{provenance['step_count']} toolstappen"
     model = provenance["synthesizer_model"] or "gekozen cockpitmodel"
@@ -2432,15 +2641,18 @@ def _audit_header(state: Mapping[str, Any]) -> str:
     strength = state.get("agentic_strength") if isinstance(state.get("agentic_strength"), Mapping) else {}
     strength_line = f"{strength.get('status') or provenance.get('agentic_strength_status')} / {strength.get('percent') or provenance.get('agentic_strength_percent') or 0}%"
     return "\n".join(
-        [
+        line
+        for line in [
             f"Bronpad: Agentic Core -> 11D pocket -> {provenance['synthesizer_provider']}/{model}",
             f"Brave Search: {brave}",
+            stream_11d,
             f"DeepSeek/Atlas: {ecosystem}",
             f"Agentic Strength: {strength_line}",
             f"Tools: {tools}",
             f"11D pocket: {pocket}",
             f"Quantum Foam: {foam}",
         ]
+        if line
     )
 
 

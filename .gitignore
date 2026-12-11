@@ -48,3 +48,11 @@ token_drop/*
 !token_drop/README.md
 
 .aider*
+
+# --- Ouroboros VPS runtime & privacy exclusions (2026-12-11) ---
+wintrip_brain/
+wintrip_brain_corrupted_bak/
+data/chromadb/
+data/uploads/
+.venv_*
+wintrip_volledige_code.txt

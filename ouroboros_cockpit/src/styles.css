@@ -557,6 +557,266 @@ label {
   margin-top: 18px;
 }
 
+.chess-panel {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+
+.chess-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #1d2634;
+}
+
+.chess-model-select {
+  display: grid;
+  grid-template-columns: 18px minmax(220px, 320px);
+  gap: 8px;
+  align-items: center;
+}
+
+.chess-model-select svg {
+  color: #40c4aa;
+}
+
+.chess-segmented {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid #2b3545;
+  border-radius: 7px;
+}
+
+.chess-segmented button {
+  min-height: 32px;
+  border: 0;
+  border-radius: 0;
+  background: #101a29;
+}
+
+.chess-segmented button.active {
+  background: #23433f;
+  color: #d7fbe8;
+}
+
+.chess-layout {
+  display: grid;
+  grid-template-columns: minmax(360px, 620px) minmax(300px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.chess-board-wrap {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chess-status-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  min-height: 34px;
+}
+
+.chess-status-line strong {
+  font-size: 14px;
+}
+
+.chess-status-line span {
+  color: #91a3b8;
+  font-size: 12px;
+}
+
+.chess-board {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  width: min(100%, 620px);
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid #2b3545;
+  border-radius: 7px;
+  background: #142016;
+}
+
+.chess-square {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  font-size: 34px;
+  line-height: 1;
+  white-space: normal;
+}
+
+.chess-square.light {
+  background: #cfdcc7;
+}
+
+.chess-square.dark {
+  background: #52785e;
+}
+
+.chess-square:hover:not(:disabled) {
+  background: #77a986;
+}
+
+.chess-square.selected {
+  outline: 3px solid #f4c95d;
+  outline-offset: -3px;
+}
+
+.chess-square.target i {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(13, 20, 32, 0.38);
+}
+
+.chess-square span {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 72%;
+  height: 72%;
+  border-radius: 999px;
+  border: 1px solid rgba(8, 11, 16, 0.25);
+  font-weight: 800;
+  letter-spacing: 0;
+}
+
+.chess-square.piece-w span {
+  background: #f7faf6;
+  color: #111827;
+  box-shadow: inset 0 -4px 0 rgba(0, 0, 0, 0.08);
+}
+
+.chess-square.piece-b span {
+  background: #121923;
+  color: #f8fafc;
+  box-shadow: inset 0 -4px 0 rgba(255, 255, 255, 0.08);
+}
+
+.chess-notice {
+  padding: 10px;
+  border: 1px solid #7a5a1f;
+  border-radius: 7px;
+  background: #17130b;
+  color: #f3ce85;
+  font-size: 12px;
+}
+
+.chess-side {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chess-facts {
+  display: grid;
+  gap: 8px;
+}
+
+.chess-facts div,
+.chess-material,
+.chess-thinking,
+.chess-move-row {
+  border: 1px solid #1d2634;
+  border-radius: 7px;
+  background: #0d1420;
+}
+
+.chess-facts div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 9px 10px;
+}
+
+.chess-facts span,
+.chess-material span,
+.chess-thinking span {
+  color: #91a3b8;
+  font-size: 12px;
+}
+
+.chess-facts strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.chess-material {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 10px;
+}
+
+.chess-material strong {
+  color: #d7fbe8;
+  font-size: 12px;
+}
+
+.chess-moves {
+  display: grid;
+  gap: 6px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.chess-move-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+
+.chess-move-row em {
+  color: #8bd7bf;
+  font-style: normal;
+}
+
+.chess-move-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chess-thinking {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 10px;
+  border-color: #1f7a5d;
+}
+
+.chess-thinking svg {
+  color: #40c4aa;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .action-summary {
   display: grid;
   grid-template-columns: 1.2fr 1fr 0.6fr;
@@ -1734,6 +1994,53 @@ label {
   border-color: #7a5a1f;
 }
 
+.chat-launcher {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid #263449;
+  border-radius: 7px;
+  background: #101a29;
+}
+
+.chat-launcher.online {
+  border-color: #1f7a5d;
+}
+
+.chat-launcher.warn {
+  border-color: #7a5a1f;
+}
+
+.chat-launcher div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.chat-launcher strong,
+.chat-launcher span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-launcher strong {
+  font-size: 13px;
+}
+
+.chat-launcher span {
+  color: #91a3b8;
+  font-size: 11px;
+}
+
+.chat-launcher button {
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
 .tool-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2561,6 +2868,48 @@ label {
 .agent-inspector-extras em {
   color: #f0f4fa;
   font-style: normal;
+}
+.agent-stream-inspector {
+  border-bottom: 1px solid #1d2634;
+}
+.agent-stream-dimensions {
+  padding: 8px 14px 4px;
+  display: grid;
+  gap: 5px;
+}
+.agent-stream-dimension {
+  display: grid;
+  grid-template-columns: 92px minmax(70px, 1fr) 38px;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: #cdd5e0;
+}
+.agent-stream-dimension span {
+  color: var(--muted, #9aa3b2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-stream-dimension meter {
+  width: 100%;
+  height: 7px;
+}
+.agent-stream-dimension em {
+  color: #f0f4fa;
+  font-style: normal;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.agent-stream-source-list {
+  margin: 2px 0 0;
+  padding: 0 14px 8px 28px;
+  font-size: 0.72rem;
+  color: #9cd0ff;
+  word-break: break-all;
+}
+.agent-stream-preview {
+  max-height: 140px;
+  border-top: 1px solid #1d2634;
 }
 @media (max-width: 1100px) {
   .agent-workspace-grid {

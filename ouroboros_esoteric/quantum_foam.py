@@ -1851,24 +1851,31 @@ class FieldLifecycleEngine:
         clean_task = _clean_text(task)
         if not clean_task:
             raise ValueError("task is required to initiate a Quantum Foam Field.")
+        essences_to_persist: list[dict[str, Any]] = []
         with self._lock:
             if collapse_existing:
-                for field in list(self._fields.values()):
-                    if field.status == "active":
-                        self._collapse_locked(field, reason="superseded_by_new_field")
+                for existing_field in list(self._fields.values()):
+                    if existing_field.status == "active":
+                        essences_to_persist.append(
+                            self._collapse_locked(existing_field, reason="superseded_by_new_field")
+                        )
             field = QuantumFoamField(task=clean_task, context=context, max_ticks=max_ticks)
             formation = field.form_initial_nodes()
             field.evolve(trigger="initiate")
             self._fields[field.field_id] = field
             essence = self._maybe_hard_collapse_locked(field)
             if essence:
+                essences_to_persist.append(essence)
                 event = self._record_event_locked("collapsed", field, {"essence": essence, "formation": formation})
             else:
                 event = self._record_event_locked("initiated", field, {"formation": formation})
+        for pending_essence in essences_to_persist:
+            self._persist_essence(pending_essence)
         self._broadcast("quantum_foam_field_initiated", field, event)
         return {"status": "online", "event": event, "field": field.to_dict(compact=True), "fake_success": False}
 
     def monitor(self, *, field_id: str | None = None, evolve: bool = True, trigger: str = "monitor") -> dict[str, Any]:
+        essence_to_persist: dict[str, Any] | None = None
         with self._lock:
             field = self._select_field_locked(field_id)
             if field is None:
@@ -1877,14 +1884,18 @@ class FieldLifecycleEngine:
                 field.evolve(trigger=trigger)
                 essence = self._maybe_hard_collapse_locked(field)
                 if essence:
+                    essence_to_persist = essence
                     event = self._record_event_locked("collapsed", field, {"essence": essence})
                 elif field.tick_count >= field.max_ticks:
                     essence = self._collapse_locked(field, reason="natural_lifecycle_max_ticks")
+                    essence_to_persist = essence
                     event = self._record_event_locked("collapsed", field, {"essence": essence})
                 else:
                     event = self._record_event_locked("monitored", field, {})
             else:
                 event = self._record_event_locked("observed", field, {})
+        if essence_to_persist:
+            self._persist_essence(essence_to_persist)
         self._broadcast("quantum_foam_field_monitored", field, event)
         return {"status": "online", "event": event, "field": field.to_dict(compact=True), "fake_success": False}
 
@@ -1900,6 +1911,7 @@ class FieldLifecycleEngine:
         payload = dict(stimulus or {})
         payload.setdefault("source", source or "subliminal_lookup")
         metadata = _subliminal_feed_meta(payload)
+        essence_to_persist: dict[str, Any] | None = None
         with self._lock:
             field = self._select_field_locked(None)
             initiated = False
@@ -1923,6 +1935,7 @@ class FieldLifecycleEngine:
             )
             essence = self._maybe_hard_collapse_locked(field)
             if essence:
+                essence_to_persist = essence
                 event = self._record_event_locked(
                     "collapsed",
                     field,
@@ -1930,6 +1943,7 @@ class FieldLifecycleEngine:
                 )
             elif field.tick_count >= field.max_ticks:
                 essence = self._collapse_locked(field, reason="natural_lifecycle_max_ticks")
+                essence_to_persist = essence
                 event = self._record_event_locked(
                     "collapsed",
                     field,
@@ -1945,6 +1959,8 @@ class FieldLifecycleEngine:
                         "formation": formation if initiated else None,
                     },
                 )
+        if essence_to_persist:
+            self._persist_essence(essence_to_persist)
         self._broadcast("quantum_foam_field_subliminal_feed", field, event)
         return {
             "status": "online",
@@ -2021,9 +2037,8 @@ class FieldLifecycleEngine:
         return fields[-1] if fields else None
 
     def _collapse_locked(self, field: QuantumFoamField, *, reason: str) -> dict[str, Any]:
-        essence = field.collapse_field(reason=reason)
-        self._persist_essence(essence)
-        return essence
+        # Caller must persist returned essence OUTSIDE self._lock to avoid blocking concurrent requests.
+        return field.collapse_field(reason=reason)
 
     def _maybe_hard_collapse_locked(self, field: QuantumFoamField) -> dict[str, Any] | None:
         pending = field._pending_hard_collapse
@@ -2036,7 +2051,6 @@ class FieldLifecycleEngine:
         essence["transition_signature"] = "noise_to_structure_to_silence"
         field._collapse_essence = essence
         field._pending_hard_collapse = None
-        self._persist_essence(essence)
         return essence
 
     def _record_event_locked(self, action: str, field: QuantumFoamField, metadata: dict[str, Any]) -> dict[str, Any]:

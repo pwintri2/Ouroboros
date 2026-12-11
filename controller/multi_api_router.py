@@ -37,6 +37,11 @@ except ModuleNotFoundError:  # pragma: no cover - exercised by bare sandboxes.
 else:
     HTTPX_HTTP_ERROR = httpx.HTTPError
 
+try:
+    from controller.scrubber import scrub_history_messages, scrub_text_with_stats
+except ImportError:
+    from scrubber import scrub_history_messages, scrub_text_with_stats
+
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
@@ -105,6 +110,14 @@ PROVIDERS: dict[str, ProviderConfig] = {
         api_family="openai_chat",
         default_model="mistral-large-latest",
     ),
+    "zhipu": ProviderConfig(
+        provider="zhipu",
+        aliases=("zhipu", "zhipuai", "z.ai", "glm"),
+        key_env=("ZHIPU_API_KEY", "ZHIPUAI_API_KEY", "GLM_API_KEY", "Z_AI_API_KEY"),
+        endpoint="https://open.bigmodel.cn/api/paas/v4/chat/completions",
+        api_family="openai_chat",
+        default_model="glm-4-flash",
+    ),
     "ollama": ProviderConfig(
         provider="ollama",
         aliases=("ollama", "local"),
@@ -143,6 +156,8 @@ MODEL_ALIASES: dict[str, tuple[str, str]] = {
     "grok": ("xai", PROVIDERS["xai"].default_model),
     "gemini": ("google", PROVIDERS["google"].default_model),
     "mistral": ("mistral", PROVIDERS["mistral"].default_model),
+    "zhipu": ("zhipu", PROVIDERS["zhipu"].default_model),
+    "glm": ("zhipu", PROVIDERS["zhipu"].default_model),
 }
 
 MODEL_PREFIX_PROVIDERS: tuple[tuple[str, str], ...] = (
@@ -155,6 +170,8 @@ MODEL_PREFIX_PROVIDERS: tuple[tuple[str, str], ...] = (
     ("grok", "xai"),
     ("gemini", "google"),
     ("mistral", "mistral"),
+    ("glm", "zhipu"),
+    ("zhipu", "zhipu"),
 )
 
 
@@ -230,40 +247,60 @@ class MultiAPIRouter:
         if not api_key:
             return self._missing_key_payload(config, resolved_model, alias_source)
 
+        # Verplichte privacy-scrubber vóór elke uitgaande cloud-API call (Scrubber Regel).
+        scrubbed_prompt, prompt_redactions = scrub_text_with_stats(prompt or "")
+        scrubbed_system = system_prompt
+        system_redactions = 0
+        if system_prompt:
+            scrubbed_system, system_redactions = scrub_text_with_stats(system_prompt)
+        scrubbed_history, history_redactions = scrub_history_messages(list(history) if history else None)
+        total_redactions = prompt_redactions + system_redactions + history_redactions
+        if total_redactions > 0:
+            logger.info(
+                "Privacy scrubber redacted %d sensitive item(s) before %s call.",
+                total_redactions,
+                config.provider,
+            )
+
         try:
+            result: JsonDict | None = None
             if config.api_family == "openai_chat":
-                return await self._call_openai_compatible(
+                result = await self._call_openai_compatible(
                     config,
                     api_key,
                     resolved_model,
-                    prompt,
-                    system_prompt=system_prompt,
+                    scrubbed_prompt,
+                    system_prompt=scrubbed_system,
                     tools=tools,
-                    history=history,
+                    history=scrubbed_history,
                     alias_source=alias_source,
                 )
-            if config.api_family == "anthropic_messages":
-                return await self._call_anthropic(
+            elif config.api_family == "anthropic_messages":
+                result = await self._call_anthropic(
                     config,
                     api_key,
                     resolved_model,
-                    prompt,
-                    system_prompt=system_prompt,
+                    scrubbed_prompt,
+                    system_prompt=scrubbed_system,
                     tools=tools,
-                    history=history,
+                    history=scrubbed_history,
                     alias_source=alias_source,
                 )
-            if config.api_family == "gemini_generate_content":
-                return await self._call_google(
+            elif config.api_family == "gemini_generate_content":
+                result = await self._call_google(
                     config,
                     api_key,
                     resolved_model,
-                    prompt,
-                    system_prompt=system_prompt,
+                    scrubbed_prompt,
+                    system_prompt=scrubbed_system,
                     tools=tools,
-                    history=history,
+                    history=scrubbed_history,
                     alias_source=alias_source,
                 )
+            if result is not None:
+                result["scrubber_applied"] = True
+                result["scrubber_redactions"] = total_redactions
+                return result
         except MissingHTTPXError as exc:
             logger.warning("Provider transport unavailable for %s: %s", config.provider, exc)
             return self._error_payload(config, resolved_model, exc, alias_source, network_call_made=False)

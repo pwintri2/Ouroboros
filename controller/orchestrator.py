@@ -67,9 +67,18 @@ class ResultClassifier:
             if any(pip_str in lowered for pip_str in ["collecting ", "downloading ", "installing collected packages", "successfully installed"]):
                 return "GREEN", "✅ Systeem Logica: Succesvolle package installatie (PIP) gedetecteerd in output. [Reflector overrule]"
 
-            # Cheat/LLM drift detectie:
-            if any(num in lowered for num in ["48.0", "48", "50", "50.0"]) and not any(w in lowered for w in ["zero", "nul", "fout", "waarschuwing", "exception", "niet mogelijk"]):
-                return "RED", "Logic Failure: Hallucinatie / Smokkelen gedetecteerd. Je hebt de logica of wiskunde vervalst om output te forceren in plaats van de onvermijdelijke Exception af te vangen!"
+            # Gerichte cheat/LLM drift detectie: alleen bij expliciete delen-door-nul taken met exacte getalsgrenzen
+            task_lower = str(task_name or "").lower()
+            is_zero_div_task = any(
+                marker in task_lower
+                for marker in ("zero", "nul", "delen door 0", "/ 0", "/0", "zerodivision")
+            )
+            if (
+                is_zero_div_task
+                and re.search(r"\b(?:48(?:\.0)?|50(?:\.0)?)\b", lowered)
+                and not any(w in lowered for w in ["zero", "nul", "fout", "waarschuwing", "exception", "niet mogelijk"])
+            ):
+                return "RED", "Logic Failure: Hallucinatie / Smokkelen gedetecteerd bij delen-door-nul test."
 
             # Beschouw sierlijke exception handling (waarschuwingen geprint) als een GREEN succes!
             if ref_type in ["failure", "insight"]:

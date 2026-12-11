@@ -36,6 +36,7 @@ class TrainerMethod(str, Enum):
     LITGPT = "litgpt"
     UNSLOOTH = "unsloth"
     BLUE_BRAIN = "blue_brain"
+    APPRENTICESHIP = "apprenticeship"
 
 
 def trainer_jobs_path() -> Path:
@@ -263,4 +264,49 @@ def get_pipeline_status() -> dict[str, Any]:
         "by_state": by_state,
         "recent_jobs": recent,
         "last_updated": data.get("last_updated"),
+    }
+
+
+def archive_failed_jobs(approval: str = "") -> dict[str, Any]:
+    """Archive failed trainer jobs into a timestamped backup file (requires Akkoord)."""
+    if str(approval or "").strip() != "Akkoord":
+        return {
+            "status": "blocked",
+            "approval_required": True,
+            "approval_phrase": "Akkoord",
+            "reason": "Archiveren van gefaalde trainer-jobs vereist exact Akkoord.",
+            "fake_success": False,
+        }
+    data = load_jobs()
+    jobs = data.get("jobs", {})
+    failed = {jid: job for jid, job in jobs.items() if str((job or {}).get("state") or "") == JobState.FAILED.value}
+    if not failed:
+        return {
+            "status": "ok",
+            "archived_count": 0,
+            "remaining_count": len(jobs),
+            "archive_path": "",
+            "fake_success": False,
+        }
+    stamp = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    archive_path = trainer_jobs_path().with_name(f"trainer_jobs_failed_archive_{stamp}.json")
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    archive_path.write_text(
+        json.dumps({"archived_at": datetime.utcnow().isoformat(), "count": len(failed), "jobs": failed}, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    try:
+        archive_path.chmod(0o600)
+    except OSError:
+        pass
+    for jid in failed:
+        jobs.pop(jid, None)
+    data["jobs"] = jobs
+    save_jobs(data)
+    return {
+        "status": "archived",
+        "archived_count": len(failed),
+        "remaining_count": len(jobs),
+        "archive_path": str(archive_path),
+        "fake_success": False,
     }

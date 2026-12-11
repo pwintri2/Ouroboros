@@ -36,11 +36,11 @@ DEFAULT_EXTERNAL_PROVIDERS: tuple[str, ...] = ("chatgpt", "claude", "gemini", "g
 PROVIDER_IDS: frozenset[str] = frozenset(("ollama", *DEFAULT_EXTERNAL_PROVIDERS))
 
 ROLE_MODEL_PREFERENCES: dict[str, tuple[str, ...]] = {
-    "developer": ("deepseek-coder:latest", "codellama:13b", "devstral:latest", "llama3.2:latest", "llama3:latest"),
-    "researcher": (PREFERRED_LOCAL_REASONING_MODEL, "mistral:latest", "llama3.2:latest", "llama3:latest"),
-    "critic": (PREFERRED_LOCAL_REASONING_MODEL, "mistral:latest", "llama3.2:latest", "llama3:latest"),
-    "trainer": (PREFERRED_LOCAL_REASONING_MODEL, "llama3.2:latest", "mistral:latest", "phi3:latest", "llama3:latest"),
-    "tester": ("mistral:latest", "llama3.2:latest", "llama3:latest"),
+    "developer": ("deepseek-coder:latest", "codellama:13b", "devstral:latest", "qwen2.5:14b", "gemma4:latest", "llama3.2:latest", "llama3:8b", "llama3:latest"),
+    "researcher": (PREFERRED_LOCAL_REASONING_MODEL, "mistral:latest", "llama3.2:latest", "llama3:latest", "qwen2.5:14b", "gemma4:latest", "mistral:7b", "llama3:8b"),
+    "critic": (PREFERRED_LOCAL_REASONING_MODEL, "mistral:latest", "llama3.2:latest", "llama3:latest", "qwen2.5:14b", "gemma4:latest", "mistral:7b", "llama3:8b"),
+    "trainer": (PREFERRED_LOCAL_REASONING_MODEL, "llama3.2:latest", "mistral:latest", "gemma4:latest", "qwen2.5:14b", "llama3:8b", "mistral:7b", "phi3:latest", "llama3:latest"),
+    "tester": ("mistral:latest", "llama3.2:latest", "llama3:latest", "qwen2.5:14b", "gemma4:latest", "mistral:7b", "llama3:8b"),
 }
 
 

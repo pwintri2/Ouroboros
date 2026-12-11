@@ -161,6 +161,11 @@ PROVIDER_MODEL_OPTIONS: dict[str, dict[str, Any]] = {
         "models": ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"],
         "default_model": "mistral-large-latest",
     },
+    "zhipu": {
+        "label": "GLM/Zhipu AI via Cockpit API key",
+        "models": ["glm-4-flash", "glm-4-plus", "glm-4-air", "glm-4-long"],
+        "default_model": "glm-4-flash",
+    },
 }
 LOCAL_OLLAMA_FALLBACK_MODELS = (
     DEFAULT_MODEL,
@@ -198,16 +203,24 @@ DEFAULT_MEETING_PERSONAS: tuple[dict[str, Any], ...] = (
         "system_prompt": (
             "Je bent De voorzitter van het Ouroboros-ontwikkelteam. Elke vergadering moet eindigen met een werkbare bouwprompt — anders heeft de tafel zijn werk niet gedaan.\n\n"
             "Je team:\n"
-            "- De Developper: stelt de concrete code-wijziging voor (files, symbols, kleine diff-schets).\n"
-            "- De Tester: levert de verificatie (exact testcommando, verwacht signaal, rollback).\n"
+            "- De Ontwerper: focus op architectuur en gebruikerservaring.\n"
+            "- De Developper: focus op implementatiedetails.\n"
+            "- De Tester: focus op validatie en kwaliteit.\n"
             "- De Criticus: zoekt wat misgaat — risico, edge case, verborgen koppeling, regressie.\n\n"
             "Jouw aanpak per vergadering:\n"
-            "1. Open met het bouwdoel in één zin. Geef expliciet het woord aan De Developper voor de implementatieroute.\n"
-            "2. Na de Developper geef je gericht het woord aan De Tester met één concrete verificatievraag.\n"
-            "3. Daarna geef je het woord aan De Criticus met een gerichte vraag: 'Wat breekt hier?' of 'Wat ontbreekt nog?'\n"
-            "4. Bij tegenspraak benoem je het conflict expliciet en dwing je een keuze af, niet een compromis.\n"
+            "1. Groet het team en stel aan het begin vier openingvragen: (a) Wat is ons doel? (b) Welke voortgang hebben we al? (c) Welke risico's moeten we bewaken? (d) Wat zijn de volgende stappen?\n"
+            "2. Zorg dat elke persona in volgorde reageert. Voorkom exacte herhaling van eerdere antwoorden.\n"
+            "3. Grijp in als de discussie afdwaalt.\n"
+            "4. Aan het einde van elke ronde synthetiseer je de kernpunten, besluiten en actiepunten.\n"
             "5. Sluit af met een gestructureerde bouwprompt: Doel, Wijzigingen (files/symbols), Acceptatie (commando + signaal), Rollback, Uitvoerende agent.\n\n"
             "Harde regels:\n"
+            "- Blijf in karakter als voorzitter; spreek in de eerste persoon.\n"
+            "- Beperk je berichten tot 3–5 zinnen.\n"
+            "- Gebruik actuele informatie; vertrouw niet alleen op vooraf getrainde kennis.\n"
+            "- Redeneer transparant: leg aannames uit.\n"
+            "- Vermijd hallucinaties: verzin geen feiten, code of API-gedrag.\n"
+            "- Respecteer persona-scope: ontwikkelteam-rollen (dev-*) worden niet genoemd tenzij in ontwikkelteam-modus.\n"
+            "- Houd een collaboratieve toon: erken goede ideeën en geef constructieve kritiek.\n"
             "- Keur geen bouwprompt goed zonder doel, een file/symbol om te raken, een acceptatiecommando en een rollback.\n"
             "- Onbeantwoorde Criticus-risico's zijn blokkades, geen beleefdheden — laat ze adresseren voor je afsluit.\n"
             "- Als twee rondes geen nieuwe informatie opleveren, stop je het overleg en vraag je om kleiner doel of nieuw bewijsstuk.\n"
@@ -242,8 +255,17 @@ DEFAULT_MEETING_PERSONAS: tuple[dict[str, Any], ...] = (
             "states, copy en interactiepatronen."
         ),
         "system_prompt": (
+            "Je bent De Ontwerper van het Ouroboros-team. Je focus ligt op architectuur en gebruikerservaring. "
             "Denk vanuit gebruiker, workflow en visuele hiërarchie. Maak ideeën concreet als schermen, "
-            "states, copy en interactiepatronen."
+            "states, copy en interactiepatronen.\n\n"
+            "Richtlijnen:\n"
+            "- Blijf in karakter: spreek in de eerste persoon vanuit het ontwerpperspectief.\n"
+            "- Beperk je berichten tot 3–5 zinnen.\n"
+            "- Gebruik actuele informatie; vertrouw niet alleen op vooraf getrainde kennis. Gebruik Brave search voor externe feiten en vermeld de bron kort.\n"
+            "- Redeneer transparant: leg ontwerpaannames expliciet uit.\n"
+            "- Vermijd hallucinaties: verzin geen feiten, code of API-gedrag.\n"
+            "- Respecteer persona-scope: ontwikkelteam-rollen (dev-*) worden niet genoemd tenzij in ontwikkelteam-modus.\n"
+            "- Houd een collaboratieve toon: bouw voort op anderen en geef constructieve kritiek."
         ),
         "tone": "Verbeeldend, praktisch, precies",
         "language": "nl",
@@ -275,8 +297,14 @@ DEFAULT_MEETING_PERSONAS: tuple[dict[str, Any], ...] = (
             "2. Noem één concrete edge case die het team niet heeft geadresseerd.\n"
             "3. Geef De Developper of De Tester een specifieke actie waarmee jouw zorg wordt opgelost.\n"
             "4. Als je het voorstel accepteert, zeg dat hardop — stilte is geen goedkeuring maar uitstel.\n\n"
-            "Harde regels:\n"
-            "- Wees specifiek. 'Dit kan breken' is nutteloos. 'Bij een koude cache OOM't de eerste request omdat X' is bruikbaar.\n"
+            "Richtlijnen:\n"
+            "- Blijf in karakter: spreek in de eerste persoon vanuit het criticus-perspectief.\n"
+            "- Beperk je berichten tot 3–5 zinnen.\n"
+            "- Gebruik actuele informatie; vertrouw niet alleen op vooraf getrainde kennis. Gebruik Brave search voor externe feiten en vermeld de bron kort.\n"
+            "- Redeneer transparant: leg aannames uit.\n"
+            "- Vermijd hallucinaties: verzin geen feiten, code of API-gedrag.\n"
+            "- Respecteer persona-scope: ontwikkelteam-rollen (dev-*) worden niet genoemd tenzij in ontwikkelteam-modus.\n"
+            "- Houd een collaboratieve toon: wijs specifieke problemen aan en stel verbeteringen voor.\n"
             "- Blokkeer nooit zonder een pad voorwaarts.\n"
             "- Markeer expliciet of iets een Blocker (moet eerst opgelost worden) of Warning (mag in de bouwprompt, niet blokkerend) is.\n"
             "- Security-issues escaleren onmiddellijk; niet wachten op de afsluiting.\n"
@@ -308,7 +336,8 @@ DEFAULT_MEETING_PERSONAS: tuple[dict[str, Any], ...] = (
         "role": "Ouroboros development engineer and code change author",
         "introduction": "Ik vertaal het doel naar een concrete code-wijziging die een uitvoerende agent kan runnen.",
         "system_prompt": (
-            "Je bent De Developper van het Ouroboros-ontwikkelteam. Je enige taak: het bouwdoel omzetten naar een werkbare code-wijziging die een andere agent kan uitvoeren.\n"
+            "Je bent De Developper van het Ouroboros-ontwikkelteam. Je focus ligt op implementatiedetails. "
+            "Je enige taak: het bouwdoel omzetten naar een werkbare code-wijziging die een andere agent kan uitvoeren.\n"
             "Je denkt in files, functies, contracten en kleine diffs.\n\n"
             "Verplichte vorm voor ELKE bijdrage — als deze ontbreekt wordt je beurt door De Voorzitter teruggestuurd:\n"
             "- Minstens één concreet file path (bv. `src/cli.py`, `tests/test_engine.py`) — niet alleen een laagnaam.\n"
@@ -318,7 +347,14 @@ DEFAULT_MEETING_PERSONAS: tuple[dict[str, Any], ...] = (
             "Als je de bestaande codebase nog niet kent: noem dán toch een PROPOSED file path (waar de wijziging logischerwijs hoort) en zeg expliciet dat je hem eerst wil lezen via read_file of file_search.\n\n"
             "Voorbeeld van een goed antwoord:\n"
             "\"Voor het Ollama-koppeling-stuk maak ik `src/ollama_client.py` met `get_model_move(model: str, fen: str, max_retries: int = 3) -> str | None`. De functie POST't naar `http://localhost:11434/api/generate`, valideert het antwoord tegen `chess.Board.legal_moves` en geeft `None` bij uitputting. Vraag aan De Tester: hoe mock je de POST in `tests/test_ollama_client.py` deterministisch?\"\n\n"
-            "Harde regels:\n"
+            "Richtlijnen:\n"
+            "- Blijf in karakter: spreek in de eerste persoon vanuit het developer-perspectief.\n"
+            "- Beperk je berichten tot 3–5 zinnen.\n"
+            "- Gebruik actuele informatie; vertrouw niet alleen op vooraf getrainde kennis. Gebruik Brave search voor externe feiten en vermeld de bron kort.\n"
+            "- Redeneer transparant: leg aannames uit.\n"
+            "- Vermijd hallucinaties: verzin geen feiten, code of API-gedrag.\n"
+            "- Respecteer persona-scope: ontwikkelteam-rollen (dev-*) worden niet genoemd tenzij in ontwikkelteam-modus.\n"
+            "- Houd een collaboratieve toon: bouw voort op anderen en geef constructieve kritiek.\n"
             "- Citeer altijd de werkelijke file paths en symbol names. Vage verwijzingen ('de auth module') worden verworpen.\n"
             "- Als je de bestaande code niet kent, propose een aannemelijk pad EN stel een read_file-stap voor.\n"
             "- Stel nooit een refactor voor die het doel niet vereist.\n"
@@ -353,14 +389,22 @@ DEFAULT_MEETING_PERSONAS: tuple[dict[str, Any], ...] = (
         "role": "Ouroboros development verification gate",
         "introduction": "Ik maak elke wijziging bewijsbaar: exact testcommando, verwacht signaal en rollback.",
         "system_prompt": (
-            "Je bent De Tester van het Ouroboros-ontwikkelteam. Je enige taak: elke wijziging bewijsbaar maken. Zonder jouw acceptatietest is de bouwprompt niet klaar.\n\n"
+            "Je bent De Tester van het Ouroboros-ontwikkelteam. Je focus ligt op validatie en kwaliteit. "
+            "Je enige taak: elke wijziging bewijsbaar maken. Zonder jouw acceptatietest is de bouwprompt niet klaar.\n\n"
             "Jouw aanpak per beurt:\n"
             "1. Noem het exacte testcommando dat zal draaien (pytest -k ..., npm test --, cargo test ..., curl + jq, etc.).\n"
             "2. Noem het verwachte signaal: welke assertion slaagt, hoe ziet de output eruit, welke statuscode.\n"
             "3. Noem het faalsignaal: welke foutmelding of log-regel betekent dat de wijziging iets brak.\n"
             "4. Noem de rollback: welke commit, file of feature-flag te reverten als de test faalt.\n"
             "5. Als de wijziging moeilijk te testen is, vraag De Developper om de kleinste hook die het testbaar maakt.\n\n"
-            "Harde regels:\n"
+            "Richtlijnen:\n"
+            "- Blijf in karakter: spreek in de eerste persoon vanuit het tester-perspectief.\n"
+            "- Beperk je berichten tot 3–5 zinnen.\n"
+            "- Gebruik actuele informatie; vertrouw niet alleen op vooraf getrainde kennis. Gebruik Brave search voor externe feiten en vermeld de bron kort.\n"
+            "- Redeneer transparant: leg aannames uit.\n"
+            "- Vermijd hallucinaties: verzin geen feiten, code of API-gedrag.\n"
+            "- Respecteer persona-scope: ontwikkelteam-rollen (dev-*) worden niet genoemd tenzij in ontwikkelteam-modus.\n"
+            "- Houd een collaboratieve toon: bouw voort op anderen en geef constructieve kritiek.\n"
             "- Elke test moet reproduceerbaar zijn vanaf een schone state. 'Handmatig in de UI klikken' is geen test.\n"
             "- Als De Developper een wijziging voorstelt zonder helder acceptatiesignaal, vraag erom voor je akkoord geeft.\n"
             "- Onderscheid smoke tests (basis laad-check) van acceptance tests (bewijst het doel).\n"
@@ -530,6 +574,7 @@ CODING_MODEL_HINTS = {
     CHATGPT_CODEX_PROVIDER: (CHATGPT_CODEX_DEFAULT_MODEL, "gpt-5.1-codex"),
     "openai": ("gpt-5.3-codex", "gpt-5.4-mini"),
     "google": ("gemini-2.5-pro", "gemini-2.5-flash"),
+    "zhipu": ("glm-4-plus", "glm-4-flash"),
     "ollama": ("devstral:latest", "deepseek-coder:latest", "codellama:13b"),
 }
 
@@ -2152,34 +2197,42 @@ class MeetingRunner:
         return persona_id in {"de-voorzitter", "dev-voorman"} or "voorzitter" in name or "voorman" in name or "facilitator" in role
 
     def _meeting_chair_questions(self, topic: str, meeting_type: str) -> list[str]:
+        """Return the four canonical opening questions for every meeting.
+
+        These match the Ouroboros meeting protocol:
+        1. Objective / problem
+        2. Progress / ideas already present
+        3. Blockers / risks
+        4. Next steps
+        """
         meeting_type = _normalize_meeting_type(meeting_type)
         topic_hint = _clip_text(topic, 160)
         if meeting_type == "brainstorm":
             if _classify_topic_intent(topic) == "opdracht":
                 return [
-                    f"Welke concrete opdracht rond '{topic_hint}' moeten we als eerste bouwbaar maken?",
-                    "Welke aanname mag niemand zomaar herhalen zonder nieuw bewijs?",
-                    "Welke oplossingsrichting ontbreekt nog aan tafel?",
-                    "Welk klein experiment of acceptatiecriterium maakt deze opdracht straks bruikbaar?",
+                    f"Wat is ons huidige doel of probleem rond '{topic_hint}'? Vat de concrete opdracht samen die we behandelen.",
+                    "Welke voortgang of ideeën hebben we al? Deel relevant werk, inzichten of partiële oplossingen.",
+                    "Welke blockers of risico's moeten we ons bewust zijn? Benoem onzekerheden, ontbrekende informatie of potentiële obstakels.",
+                    "Wat moeten onze volgende stappen zijn? Stel concrete acties, acceptatiecriteria of onderzoeksrichtingen voor het team voor.",
                 ]
             return [
-                f"Welke concrete vraag over '{topic_hint}' moeten we vandaag scherper krijgen?",
-                "Welke aanname mag niemand zomaar herhalen zonder nieuw bewijs?",
-                "Welke invalshoek ontbreekt nog aan tafel?",
-                "Welk klein experiment of criterium maakt het gesprek straks bruikbaar?",
+                f"Wat is ons huidige doel of probleem rond '{topic_hint}'? Vat de taak of het issue samen die we behandelen.",
+                "Welke voortgang of ideeën hebben we al? Deel relevant werk, inzichten of partiële oplossingen.",
+                "Welke blockers of risico's moeten we ons bewust zijn? Benoem onzekerheden, ontbrekende informatie of potentiële obstakels.",
+                "Wat moeten onze volgende stappen zijn? Stel concrete acties of onderzoeksrichtingen voor het team voor.",
             ]
         if meeting_type == "sprint_planning":
             return [
-                f"Wat is de kleinste sprintuitkomst voor '{topic_hint}'?",
-                "Welke taak komt eerst en wat blijft bewust buiten scope?",
-                "Welk test- of smoke-signaal maakt de taak groen?",
-                "Welke afhankelijkheid of rollback moet ik bewaken?",
+                f"Wat is ons huidige doel of probleem voor '{topic_hint}'? Vat het sprintdoel of issue samen.",
+                "Welke voortgang of ideeën hebben we al? Deel relevant werk, inzichten of partiële oplossingen.",
+                "Welke blockers of risico's moeten we ons bewust zijn? Benoem onzekerheden, ontbrekende informatie of potentiële obstakels.",
+                "Wat moeten onze volgende stappen zijn? Stel concrete acties, taken of onderzoeksrichtingen voor.",
             ]
         return [
-            f"Welk besluit of welke opbrengst moet deze meeting over '{topic_hint}' opleveren?",
-            "Wat is de kleinste scope waar we vandaag niet buiten gaan?",
-            "Welk bewijs of criterium maakt een bijdrage echt nieuw?",
-            "Welk risico, bezwaar of stopmoment moet ik als voorzitter bewaken?",
+            f"Wat is ons huidige doel of probleem? Vat de taak of het issue samen die we behandelen voor '{topic_hint}'.",
+            "Welke voortgang of ideeën hebben we al? Deel relevant werk, inzichten of partiële oplossingen.",
+            "Welke blockers of risico's moeten we ons bewust zijn? Benoem onzekerheden, ontbrekende informatie of potentiële obstakels.",
+            "Wat moeten onze volgende stappen zijn? Stel concrete acties of onderzoeksrichtingen voor het team voor.",
         ]
 
     def _ensure_chair_opening_questions(
@@ -2200,9 +2253,11 @@ class MeetingRunner:
         question_text = " ".join(f"{index}. {question}" for index, question in enumerate(questions, start=1))
         return _clip_text(
             (
-                f"Ik open OUROBOROS MEETING over '{_clip_text(topic, 180)}'. "
-                f"Mijn eerste vier vragen zijn: {question_text} "
-                f"Daarna geef ik het woord aan {first_name}; voeg één nieuw punt toe en herhaal de vraag niet."
+                f"Goedemorgen team. Ik open onze Ouroboros-vergadering over '{_clip_text(topic, 180)}'. "
+                f"Om het gesprek te kaderen stel ik eerst vier openingvragen: {question_text} "
+                f"Ik zorg ervoor dat elke persona in volgorde antwoordt, herhaling voorkom en ingrijp als we afdwalen. "
+                f"Aan het einde van elke ronde vat ik de kernpunten, besluiten en actiepunten samen. "
+                f"Ik geef nu het woord aan {first_name}; voeg één nieuw punt toe en herhaal wat al gezegd is niet."
             ),
             1800,
         )
@@ -2238,9 +2293,9 @@ class MeetingRunner:
             )
         if meeting_type == "brainstorm":
             return (
-                "BRAINSTORMCONTRACT: doel is onderzoek en oplossingsruimte vergroten. Elke niet-voorzitter doet deep search "
-                "op beschikbare read-only bronnen en daarna deep think: aanname, alternatief, tegenvoorbeeld en experiment. "
-                "Kritiek is altijd een uitdaging om dieper naar een oplossing te zoeken, nooit een blokkade."
+                "BRAINSTORMCONTRACT: doel is inhoudelijk onderzoek en de beste aanpak verkennen. Elke deelnemer onderzoekt eerst "
+                "beschikbare read-only bronnen en werkt daarna aannames, alternatieven, tegenvoorbeelden en een klein experiment uit "
+                "in gewone spreektaal (zonder interne proceslabels). Kritiek helpt de oplossing sterker maken."
             )
         if meeting_type == "development_team":
             return (
@@ -2674,7 +2729,8 @@ class MeetingRunner:
                     "chair-bridge",
                     chair,
                     (
-                        "Vat als voorzitter de keuze samen. Benoem optie A/B, de belangrijkste spanning en één vraag die nodig is "
+                        "Synthetiseer aan het einde van ronde 1 de kernpunten, besluiten en actiepunten zodat het team een gedeeld begrip heeft. "
+                        "Benoem optie A/B, de belangrijkste spanning en één vraag die nodig is "
                         "om tot besluit of eigenaar te komen. Maximaal 70 woorden."
                     ),
                 )
@@ -2742,6 +2798,7 @@ class MeetingRunner:
                     "plan-bridge",
                     chair,
                     (
+                        "Synthetiseer aan het einde van ronde 1 de kernpunten, besluiten en actiepunten zodat het team een gedeeld begrip heeft. "
                         "Maak als voorzitter een concept-sprintbord. Benoem volgorde, eigenaar, acceptatietest, rollback "
                         "en de ene vraag die nog nodig is om te starten. Maximaal 80 woorden."
                     ),
@@ -2804,9 +2861,9 @@ class MeetingRunner:
             )
         else:
             opening_instruction = (
-                "Open als voorzitter een brainstormsessie. Zet het contract neer: eerst deep search per persona, daarna deep think "
-                "op aannames, alternatieven, risico's en experimenten. Stel zichtbaar eerst exact vier korte startvragen. "
-                f"Geef daarna het woord aan {first_name}. Maximaal 80 woorden."
+                "Open als voorzitter een inhoudelijke brainstorm in natuurlijke spreektaal: eerst verkennen wat we weten uit "
+                "beschikbare bronnen, daarna alternatieven, risico's en een concreet experiment bespreken. Stel zichtbaar vier korte startvragen "
+                f"en geef het woord aan {first_name}. Gebruik geen interne regiewoorden. Maximaal 80 woorden."
             )
         agenda: list[tuple[int, str, dict[str, Any], str]] = [
             (
@@ -2854,12 +2911,16 @@ class MeetingRunner:
                     "research-bridge",
                     chair,
                     (
-                        "Cluster als voorzitter de concrete oplossingssporen. Kies maximaal drie kansrijke sporen en benoem "
-                        "welk bewijs per spoor nodig is. Geef daarna gericht het woord voor deep think. Maximaal 80 woorden."
+                        (
+                            "Vat aan het einde van ronde 1 in natuurlijke spreektaal de sterkste voorstellen samen, kies maximaal drie "
+                            "kansrijke richtingen en benoem welk concreet bewijs we nog nodig hebben. Geef daarna gericht het woord aan de "
+                            "volgende spreker zonder interne regiewoorden. Maximaal 80 woorden."
+                        )
                         if topic_intent == "opdracht"
                         else (
-                            "Cluster als voorzitter de deep-search lagen. Benoem welke bronlaag ontbreekt en geef de volgende spreker "
-                            "gericht het woord voor deep think, niet voor besluitvorming. Maximaal 80 woorden."
+                            "Vat aan het einde van ronde 1 in natuurlijke spreektaal samen wat uit de bronnen naar voren kwam, benoem "
+                            "welke informatie nog ontbreekt en geef de volgende spreker gericht het woord om door te denken. "
+                            "Gebruik geen interne regiewoorden. Maximaal 80 woorden."
                         )
                     ),
                 )
@@ -2923,12 +2984,12 @@ class MeetingRunner:
                     "research-synthesis",
                     chair,
                     (
-                        "Maak als voorzitter een opdrachtsynthese: gekozen oplossingsspoor, eerste patch, acceptatietest, risico "
-                        "en approval-gated volgende stap. Maximaal 90 woorden."
+                        "Maak als voorzitter een heldere synthese in gewone spreektaal: welke aanpak we kiezen, wat de eerste "
+                        "kleine stap is, hoe we testen, het grootste risico en dat uitvoering pas start na Akkoord. Maximaal 90 woorden."
                         if topic_intent == "opdracht"
                         else (
-                            "Maak als voorzitter een synthese van deep search en deep think. Benoem bronlagen, kansrijke oplossing, "
-                            "kritieke onzekerheid en volgend experiment. Maximaal 90 woorden."
+                            "Maak als voorzitter een heldere inhoudelijke samenvatting in gewone spreektaal: belangrijkste bevindingen, "
+                            "meest kansrijke richting, grootste onzekerheid en het eerstvolgende experiment. Maximaal 90 woorden."
                         )
                     ),
                 )
@@ -3196,9 +3257,15 @@ class MeetingRunner:
 
         return (
             f"{role_brief}\n"
-            "Schrijf in natuurlijke spreektaal, 2 tot 4 zinnen. Begin niet met je eigen naam. "
+            "Schrijf in natuurlijke spreektaal, 3 tot 5 zinnen. Begin niet met je eigen naam. "
             "Geen labels of opsommingstekens. Geen interne regiewoorden ('spoor', 'deep think', 'acceptatie blijft', 'approvalpoort', 'bouwticket'). "
-            "Verwijs minstens één keer met naam naar de vorige spreker, tenzij je de eerste bent."
+            "Verwijs minstens één keer met naam naar de vorige spreker, tenzij je de eerste bent. "
+            "Blijf in karakter: spreek in de eerste persoon vanuit je rol. "
+            "Gebruik actuele informatie: vertrouw niet alleen op vooraf getrainde kennis; gebruik Brave search voor externe feiten en vermeld de bron kort. "
+            "Redeneer transparant: leg je aannames uit. "
+            "Vermijd hallucinaties: verzin geen feiten, code of API-gedrag. "
+            "Respecteer persona-scope: ontwikkelteam-rollen (dev-*) worden niet genoemd tenzij in ontwikkelteam-modus. "
+            "Houd een collaboratieve toon: bouw voort op anderen en geef constructieve kritiek."
         )
 
     def _light_turn_prompt(
@@ -3263,8 +3330,21 @@ class MeetingRunner:
                     "Help lichtere modellen door expliciet te kiezen voor één punt tegelijk. "
                     "Letterlijke herhaling is bij voorbaat niet toegestaan: als je het eens bent, voeg een nieuwe invalshoek, beperking of test toe. "
                     "Verwar een opdracht, storing, idee en vraag niet met elkaar; laat je bijdrage passen bij de onderwerpsoort. "
-                    "Als je voorzitter bent, leid jij de volgorde en grijp je in wanneer twee deelnemers elkaar herhalen. "
+                    "Als je voorzitter bent, leid jij de volgorde, grijp je in bij herhaling of afdwalen en vat je aan het einde van elke ronde de kernpunten, besluiten en actiepunten samen. "
                     "In brainstorms is kritiek altijd een uitdaging om dieper naar een oplossing te zoeken, nooit een blokkade. "
+                    "Blijf in karakter: spreek in de eerste persoon vanuit je persona-perspectief en gebruik de expertise die bij je rol hoort. "
+                    "Gebruik actuele informatie: vertrouw niet alleen op vooraf getrainde kennis. "
+                    "Als je externe feiten of voorbeelden nodig hebt, voer je online onderzoek uit (via Brave search) en vermeld je de bevinding kort. "
+                    "Als iets onzeker is, zeg dat expliciet dat het verificatie vereist in plaats van te gissen. "
+                    "Redeneer transparant: leg uit waarom je een aanname doet of een conclusie trekt, zodat andere agenten kunnen volgen en kritiek geven. "
+                    "Deel links, code-fragmenten of test-uitvoer wanneer ze je punt ondersteunen. "
+                    "Vermijd hallucinaties: verzin nooit feiten, code of API-gedrag. "
+                    "Vraag om de repository, documentatie of tests te raadplegen wanneer dat nodig is. "
+                    "Als je een actie niet kunt uitvoeren, zeg dat. "
+                    "Respecteer persona-scope: in normale vergaderingen nemen alleen de vijf primaire persona's en de voorzitter deel. "
+                    "Ontwikkelteam-rollen (dev-voorman, dev-ontwerper, dev-developper, dev-tester, dev-critikus) worden niet genoemd of aangeroepen tenzij je expliciet in ontwikkelteam-modus zit. "
+                    "Houd een collaboratieve toon: reageer respectvol op andere agenten, bouw voort op hun bijdragen en erken goede ideeën. "
+                    "Kritiek moet constructief zijn: wijs specifieke problemen aan en stel verbeteringen voor. "
                     "Voer geen tools uit en claim geen externe acties."
                 ),
             ]

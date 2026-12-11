@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -16,12 +17,14 @@ from controller.ollama_router import (
 
 EXPECTED_ALLOWLIST = (
     "gpt-oss:120b-cloud",
-    "ouroboros",
+    "ouroboros:latest",
     "deepseek-coder:latest",
     "llama2-uncensored:latest",
     "devstral:latest",
+    "qwen2.5:14b",
     "llama3.2:latest",
     "mistral:latest",
+    "mistral:7b",
     "codellama:13b",
     "llama3:8b",
     "llama3:latest",
@@ -56,8 +59,12 @@ class TestOllamaRouter(unittest.TestCase):
 
         self.assertEqual(
             allowed_available_models(models),
-            ("gpt-oss:120b-cloud", "ouroboros", "mistral:latest", "llama3.2:latest"),
+            ("gpt-oss:120b-cloud", "ouroboros:latest", "mistral:latest", "llama3.2:latest"),
         )
+
+    def test_bare_ouroboros_is_backward_compatible_alias(self):
+        self.assertEqual(select_ollama_model(requested="ouroboros", list_models=lambda: []), "ouroboros:latest")
+        self.assertEqual(allowed_available_models(["ouroboros"]), ("ouroboros:latest",))
 
     def test_code_role_prefers_deepseek_then_codellama_then_devstral(self):
         self.assertEqual(
@@ -162,6 +169,31 @@ class TestOllamaRouter(unittest.TestCase):
 
         self.assertEqual(client.select_model(role="code"), "deepseek-coder:latest")
         self.assertEqual(client.select_model(requested="qwen2.5:latest", role="quick"), "mistral:latest")
+
+    def test_ollama_client_chat_includes_images_when_present(self):
+        client = object.__new__(OllamaClient)
+        client.base_url = "http://ollama.test"
+        client.model = "ouroboros:latest"
+        client.list_models = lambda: ["ouroboros:latest"]
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.json.return_value = {"message": {"content": "beeld ok"}}
+
+        with patch("controller.ollama_client.requests.post", return_value=response) as post:
+            text = client.chat(
+                "wat zie je?",
+                history=[{"role": "assistant", "content": "eerder"}],
+                model="ouroboros",
+                system_prompt="system",
+                images=["base64-image-a", "base64-image-b"],
+            )
+
+        self.assertEqual(text, "beeld ok")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["model"], "ouroboros:latest")
+        self.assertEqual(payload["messages"][-1]["role"], "user")
+        self.assertEqual(payload["messages"][-1]["content"], "wat zie je?")
+        self.assertEqual(payload["messages"][-1]["images"], ["base64-image-a", "base64-image-b"])
 
 
 if __name__ == "__main__":

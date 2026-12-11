@@ -13,15 +13,18 @@ from typing import Any, Callable, Iterable
 
 
 PREFERRED_LOCAL_REASONING_MODEL = "gpt-oss:120b-cloud"
+OUROBOROS_OLLAMA_MODEL = "ouroboros:latest"
 
 ALLOWED_OLLAMA_MODELS: tuple[str, ...] = (
     PREFERRED_LOCAL_REASONING_MODEL,
-    "ouroboros",
+    OUROBOROS_OLLAMA_MODEL,
     "deepseek-coder:latest",
     "llama2-uncensored:latest",
     "devstral:latest",
+    "qwen2.5:14b",
     "llama3.2:latest",
     "mistral:latest",
+    "mistral:7b",
     "codellama:13b",
     "llama3:8b",
     "llama3:latest",
@@ -37,7 +40,8 @@ MODEL_ALIASES: dict[str, str] = {
     "gpt-oss-120b": PREFERRED_LOCAL_REASONING_MODEL,
     "openai/gpt-oss-120b": PREFERRED_LOCAL_REASONING_MODEL,
     "openrouter/gpt-oss-120b": PREFERRED_LOCAL_REASONING_MODEL,
-    "ouroboros:latest": "ouroboros",
+    "ouroboros": OUROBOROS_OLLAMA_MODEL,
+    "ouroboros:latest": OUROBOROS_OLLAMA_MODEL,
     "deepseek-coder": "deepseek-coder:latest",
     "llama2-uncensored": "llama2-uncensored:latest",
     "devstral": "devstral:latest",
@@ -46,7 +50,10 @@ MODEL_ALIASES: dict[str, str] = {
     "llama3.1:latest": "llama3.2:latest",
     "llama-3.1": "llama3.2:latest",
     "Llama-3.1": "llama3.2:latest",
+    "qwen2.5:14b": "qwen2.5:14b",
+    "qwen2.5-14b": "qwen2.5:14b",
     "mistral": "mistral:latest",
+    "mistral:7b": "mistral:7b",
     "codellama": "codellama:13b",
     "llama3": "llama3:latest",
     "gemma4": "gemma4:latest",
@@ -57,33 +64,47 @@ CODE_MODEL_PREFERENCES: tuple[str, ...] = (
     "deepseek-coder:latest",
     "codellama:13b",
     "devstral:latest",
+    "qwen2.5:14b",
+    "gemma4:latest",
+    "llama3:8b",
+    "mistral:7b",
 )
 QUICK_MODEL_PREFERENCES: tuple[str, ...] = (
     "phi3:latest",
     "mistral:latest",
     "llama3.2:latest",
+    "mistral:7b",
+    "llama3:8b",
 )
 CRITIC_MODEL_PREFERENCES: tuple[str, ...] = (
     PREFERRED_LOCAL_REASONING_MODEL,
     "mistral:latest",
     "llama3.2:latest",
     "llama3:latest",
+    "qwen2.5:14b",
+    "gemma4:latest",
+    "mistral:7b",
+    "llama3:8b",
 )
 DEFAULT_MODEL_PREFERENCES: tuple[str, ...] = (
     PREFERRED_LOCAL_REASONING_MODEL,
     "llama3.2:latest",
     "llama3:latest",
     "mistral:latest",
+    "llama3:8b",
+    "mistral:7b",
+    "gemma4:latest",
+    "qwen2.5:14b",
     "phi3:latest",
 )
 
 ROLE_MODEL_PREFERENCES: dict[str, tuple[str, ...]] = {
     "self_modification": CODE_MODEL_PREFERENCES,
     "code": CODE_MODEL_PREFERENCES,
-    "architecture": (PREFERRED_LOCAL_REASONING_MODEL, "devstral:latest", "gemma4:latest"),
-    "reasoning": (PREFERRED_LOCAL_REASONING_MODEL, "devstral:latest", "gemma4:latest"),
+    "architecture": (PREFERRED_LOCAL_REASONING_MODEL, "devstral:latest", "qwen2.5:14b", "gemma4:latest"),
+    "reasoning": (PREFERRED_LOCAL_REASONING_MODEL, "devstral:latest", "qwen2.5:14b", "gemma4:latest"),
     "quick": QUICK_MODEL_PREFERENCES,
-    "routing": ("phi3:latest", "llama3:8b"),
+    "routing": ("phi3:latest", "llama3:8b", "mistral:7b"),
     "internal": QUICK_MODEL_PREFERENCES,
     "critic": CRITIC_MODEL_PREFERENCES,
     "test": CRITIC_MODEL_PREFERENCES,

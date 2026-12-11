@@ -11,6 +11,7 @@ import {
   Cpu,
   Database,
   FolderTree,
+  Gamepad2,
   Globe2,
   Hammer,
   History,
@@ -36,7 +37,9 @@ import {
 } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import ouroborosLogoUrl from "./assets/ouroboros-logo.png";
+import { backendBaseCandidates, backendUrl, defaultBackendBase } from "./backendUrl";
 import { AgentWorkspace } from "./components/AgentWorkspace";
+import { ChessPanel } from "./components/ChessPanel";
 
 export const BACKEND_BASE_CONFIG_KEYS = ["VITE_BACKEND_URL", "TAURI_BACKEND_URL"] as const;
 
@@ -72,10 +75,15 @@ export const OUROBOROS_BACKEND_CONTRACT = {
   worldAgentGrok: "/api/world-agent/grok/ask",
   worldAgentSearch: "/api/world-agent/memory/search",
   upload: "/api/upload",
+  art11dStatus: "/api/art-11d/status",
+  art11dBubbleCompile: "/api/art-11d/bubble/compile",
+  art11dTrajectoryStart: "/api/art-11d/trajectory/start",
+  art11dTrajectoryAppend: "/api/art-11d/trajectory/append",
+  art11dTrajectoryFinish: "/api/art-11d/trajectory/finish",
   approvalPhrase: "Akkoord",
 } as const;
 
-type ActiveTab = "agent-workspace" | "chat" | "tools" | "models" | "connectors" | "agents" | "memory" | "trainer" | "context";
+type ActiveTab = "agent-workspace" | "chat" | "chess" | "tools" | "models" | "connectors" | "agents" | "memory" | "trainer" | "context" | "art-11d";
 
 type BackendConfig = {
   backend_url: string;
@@ -83,6 +91,16 @@ type BackendConfig = {
   reachable?: boolean;
   status?: string;
   message?: string;
+};
+
+type OuroborosChatAppStatus = {
+  status: string;
+  reachable: boolean;
+  port: number;
+  url: string;
+  app_dir: string;
+  launcher: string;
+  message: string;
 };
 
 type Health = {
@@ -887,7 +905,7 @@ type OperationEvent = {
   at: string;
 };
 
-const DEFAULT_BACKEND = import.meta.env.VITE_BACKEND_URL ?? import.meta.env.TAURI_BACKEND_URL ?? "http://localhost:8010";
+const DEFAULT_BACKEND = defaultBackendBase();
 const LEGACY_BACKEND_HINT = "http://localhost:8000";
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -900,6 +918,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   xai: "Grok",
   mistral: "Mistral",
   google: "Gemini",
+  zhipu: "GLM/Zhipu AI",
   brave: "Brave Search",
   gemini: "Gemini Legacy",
   claude: "Claude Legacy",
@@ -907,8 +926,8 @@ const PROVIDER_LABELS: Record<string, string> = {
   groq: "Groq Legacy",
 };
 
-const CANONICAL_PROVIDERS = ["ouroboros", "ollama", "roo", "openai", "anthropic", "deepseek", "xai", "mistral", "google"];
-const API_KEY_PROVIDERS = ["openai", "anthropic", "deepseek", "xai", "mistral", "google", "brave"];
+const CANONICAL_PROVIDERS = ["ouroboros", "ollama", "roo", "openai", "anthropic", "deepseek", "xai", "mistral", "google", "zhipu"];
+const API_KEY_PROVIDERS = ["openai", "anthropic", "deepseek", "xai", "mistral", "google", "zhipu", "brave"];
 const API_REQUEST_TIMEOUT_MS = 30_000;
 const CHAT_REQUEST_TIMEOUT_MS = 90_000;
 
@@ -1018,6 +1037,10 @@ export default function App() {
   const [prompt, setPrompt] = useState("Ontwerp de volgende kleine backend-first verbetering voor Ouroboros.");
   const [command, setCommand] = useState("python3 -m unittest sandbox_tests.test_tauri_backend_routes");
   const [testSelector, setTestSelector] = useState("sandbox_tests.test_tauri_backend_routes sandbox_tests.test_multi_api_router");
+  const [sentinelName, setSentinelName] = useState("Mevrouw De Vries");
+  const [sentinelTone, setSentinelTone] = useState<"warm" | "rustig" | "zakelijk">("rustig");
+  const [sentinelResult, setSentinelResult] = useState<any>(null);
+  const [apprenticeshipResult, setApprenticeshipResult] = useState<any>(null);
   const [runTestsWithLoop, setRunTestsWithLoop] = useState(false);
   const [chatOutput, setChatOutput] = useState("");
   const [lastChatResult, setLastChatResult] = useState<Record<string, unknown> | null>(null);
@@ -1026,6 +1049,8 @@ export default function App() {
   const [subscriptionInputs, setSubscriptionInputs] = useState<Record<string, { auth_mode: string; api_key: string; plan_label: string }>>({});
   const [busy, setBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>("agent-workspace");
+  const [chatAppStatus, setChatAppStatus] = useState<OuroborosChatAppStatus | null>(null);
+  const [chatAppLaunching, setChatAppLaunching] = useState(false);
   const [trainerStatus, setTrainerStatus] = useState<any>(null);
   const [trainerJobs, setTrainerJobs] = useState<any[]>([]);
   const [contextData, setContextData] = useState<any>(null);
@@ -1067,6 +1092,9 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [agentsStatus, setAgentsStatus] = useState<AgentsSubsystemStatus>({ status: "unknown" });
   const [openhandsStatus, setOpenhandsStatus] = useState<OpenHandsSubsystemStatus>({ status: "unknown" });
+  const [art11dStatus, setArt11dStatus] = useState<{ status: string; art_keywords?: string[]; geometry_constants?: Record<string, number> } | null>(null);
+  const [art11dBubbleInput, setArt11dBubbleInput] = useState("");
+  const [art11dBubbleResult, setArt11dBubbleResult] = useState<Record<string, unknown> | null>(null);
   const terminalHost = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -1089,28 +1117,50 @@ export default function App() {
       const requestTimeoutMs = init?.timeoutMs ?? API_REQUEST_TIMEOUT_MS;
       const { timeoutMs: _timeoutMs, ...requestInit } = init ?? {};
       const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs);
+      const bases = backendBaseCandidates(backend);
+      let lastError: Error | null = null;
       try {
-        const response = await fetch(`${backend}${path}`, {
-          ...requestInit,
-          signal: controller.signal,
-          headers: {
-            "Content-Type": "application/json",
-            ...(requestInit.headers ?? {}),
-          },
-        });
-        const text = await response.text();
-        let data: any = {};
-        try {
-          data = text ? JSON.parse(text) : {};
-        } catch {
-          data = { raw: text };
+        for (let index = 0; index < bases.length; index += 1) {
+          const response = await fetch(backendUrl(bases[index], path), {
+            ...requestInit,
+            signal: controller.signal,
+            headers: {
+              "Content-Type": "application/json",
+              ...(requestInit.headers ?? {}),
+            },
+          });
+          const text = await response.text();
+          const contentType = response.headers.get("content-type") ?? "";
+          const redirectedToLogin =
+            response.redirected && new URL(response.url, window.location.href).pathname.startsWith("/login");
+          const loginHtml = contentType.includes("text/html") && /<form|\/login|Voer je pincode in/i.test(text);
+          if (redirectedToLogin || loginHtml) {
+            const next = encodeURIComponent(window.location.pathname + window.location.search);
+            window.location.href = `/login?next=${next}`;
+            throw new Error("Login required for Ouroboros cockpit API");
+          }
+          let data: any = {};
+          let parsedJson = true;
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            parsedJson = false;
+            data = { raw: text };
+          }
+          if (!parsedJson && index < bases.length - 1) {
+            lastError = new Error(`HTTP ${response.status}: backend gaf geen JSON terug voor ${path}`);
+            continue;
+          }
+          if (!response.ok) {
+            const detail = data?.detail ?? data?.error ?? data?.reason ?? data?.raw ?? response.statusText;
+            const message = typeof detail === "string" ? detail : JSON.stringify(detail);
+            lastError = new Error(`HTTP ${response.status}: ${message}`);
+            if (response.status === 404 && index < bases.length - 1) continue;
+            throw lastError;
+          }
+          return data as T;
         }
-        if (!response.ok) {
-          const detail = data?.detail ?? data?.error ?? data?.reason ?? data?.raw ?? response.statusText;
-          const message = typeof detail === "string" ? detail : JSON.stringify(detail);
-          throw new Error(`HTTP ${response.status}: ${message}`);
-        }
-        return data as T;
+        throw lastError ?? new Error(`Geen backend-kandidaat beschikbaar voor ${path}`);
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") {
           throw new Error(`Request timeout after ${Math.round(requestTimeoutMs / 1000)}s: ${path}`);
@@ -1158,6 +1208,47 @@ export default function App() {
     writeTerm(`${title}: ${statusText}`);
     if (detail) writeTerm(detail);
   }, [writeTerm]);
+
+  const loadOuroborosChatStatus = useCallback(async () => {
+    try {
+      const data = await invoke<OuroborosChatAppStatus>("ouroboros_chat_status");
+      setChatAppStatus(data);
+    } catch (error) {
+      setChatAppStatus({
+        status: "unavailable",
+        reachable: false,
+        port: 1421,
+        url: "http://127.0.0.1:1421",
+        app_dir: "/home/pwintri2/ouroboros-chat",
+        launcher: "/home/pwintri2/WintripAI/scripts/start_ouroboros_chat.sh",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }, []);
+
+  const launchOuroborosChat = useCallback(async () => {
+    setChatAppLaunching(true);
+    try {
+      const data = await invoke<OuroborosChatAppStatus>("launch_ouroboros_chat");
+      setChatAppStatus(data);
+      pushEvent("Ouroboros Chat gestart", data);
+      window.setTimeout(() => loadOuroborosChatStatus().catch(() => undefined), 1800);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      pushEvent("Ouroboros Chat startfout", { status: "failed", message });
+      setChatAppStatus((previous) => ({
+        status: "failed",
+        reachable: false,
+        port: previous?.port ?? 1421,
+        url: previous?.url ?? "http://127.0.0.1:1421",
+        app_dir: previous?.app_dir ?? "/home/pwintri2/ouroboros-chat",
+        launcher: previous?.launcher ?? "/home/pwintri2/WintripAI/scripts/start_ouroboros_chat.sh",
+        message,
+      }));
+    } finally {
+      setChatAppLaunching(false);
+    }
+  }, [loadOuroborosChatStatus, pushEvent]);
 
   const loadNexusStatus = useCallback(async () => {
     try {
@@ -1464,24 +1555,18 @@ export default function App() {
         // Context endpoints may not be available yet
       }
     }
-    if (activeTab !== "trainer" && activeTab !== "context") {
+    if (activeTab === "art-11d") {
+      try {
+        const status = await api<any>(OUROBOROS_BACKEND_CONTRACT.art11dStatus);
+        setArt11dStatus(status);
+      } catch {
+        setArt11dStatus((previous) => ({ ...(previous || {}), status: previous?.status || "unavailable" } as any));
+      }
+    }
+    if (activeTab !== "trainer" && activeTab !== "context" && activeTab !== "art-11d") {
       try {
         const jobsResponse = await api<{ jobs?: AgentJob[] }>("/api/agent-runtime/jobs?limit=20");
         setAgentJobs(Array.isArray(jobsResponse.jobs) ? jobsResponse.jobs : []);
-        await loadNexusStatus();
-        await loadLivingStatus();
-        await loadQuantumFoamStatus();
-        await loadWorldStatus();
-        await loadOpenclawVoiceStatus();
-        await loadExternalCapabilities();
-        await loadRuntimeTools();
-        await loadRuntimeDoctor();
-        await loadConnectorsStatus();
-        await loadGoogleOAuthStatus();
-        await loadAgentArchitecture();
-        await loadCodexStatus();
-        await loadAgentsStatus();
-        await loadOpenhandsStatus();
       } catch {
         // Agent runtime not available yet — leave previous list intact.
       }
@@ -1498,49 +1583,54 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refresh().catch((error) => writeTerm(`status error: ${error.message}`));
-    const id = window.setInterval(() => refresh().catch(() => undefined), 5000);
+    loadOuroborosChatStatus().catch(() => undefined);
+    const id = window.setInterval(() => loadOuroborosChatStatus().catch(() => undefined), 10000);
     return () => window.clearInterval(id);
+  }, [loadOuroborosChatStatus]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        await refresh();
+      } catch (error) {
+        if (!cancelled) writeTerm(`status error: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        if (!cancelled) timer = window.setTimeout(poll, 5000);
+      }
+    };
+    void poll();
+    return () => { cancelled = true; window.clearTimeout(timer); };
   }, [refresh, writeTerm]);
 
   useEffect(() => {
-    loadNexusStatus().catch(() => undefined);
-    loadLivingStatus().catch(() => undefined);
-    loadQuantumFoamStatus().catch(() => undefined);
-    loadWorldStatus().catch(() => undefined);
-    loadOpenclawVoiceStatus().catch(() => undefined);
-    loadExternalCapabilities().catch(() => undefined);
-    loadRuntimeTools().catch(() => undefined);
-    loadRuntimeDoctor().catch(() => undefined);
-    loadConnectorsStatus().catch(() => undefined);
-    loadGoogleOAuthStatus().catch(() => undefined);
-    loadAgentArchitecture().catch(() => undefined);
-    loadCodexStatus().catch(() => undefined);
-    loadCodexCapabilities().catch(() => undefined);
-    loadAgentsStatus().catch(() => undefined);
-    loadOpenhandsStatus().catch(() => undefined);
-    const id = window.setInterval(() => {
-      loadNexusStatus().catch(() => undefined);
-      loadLivingStatus().catch(() => undefined);
-      loadQuantumFoamStatus().catch(() => undefined);
-      loadWorldStatus().catch(() => undefined);
-      loadOpenclawVoiceStatus().catch(() => undefined);
-      loadExternalCapabilities().catch(() => undefined);
-      loadRuntimeTools().catch(() => undefined);
-      loadRuntimeDoctor().catch(() => undefined);
-      loadConnectorsStatus().catch(() => undefined);
-      loadGoogleOAuthStatus().catch(() => undefined);
-      loadAgentArchitecture().catch(() => undefined);
-      loadCodexStatus().catch(() => undefined);
-      loadAgentsStatus().catch(() => undefined);
-      loadOpenhandsStatus().catch(() => undefined);
-    }, 2000);
-    const capabilitiesId = window.setInterval(() => {
-      loadCodexCapabilities().catch(() => undefined);
-    }, 30000);
+    let cancelled = false;
+    let timer: number | undefined;
+    let capabilitiesTimer: number | undefined;
+    const poll = async () => {
+      await Promise.allSettled([
+        loadNexusStatus(), loadLivingStatus(), loadQuantumFoamStatus(),
+        loadWorldStatus(), loadOpenclawVoiceStatus(), loadExternalCapabilities(),
+        loadRuntimeTools(), loadRuntimeDoctor(), loadConnectorsStatus(),
+        loadGoogleOAuthStatus(), loadAgentArchitecture(), loadCodexStatus(),
+        loadAgentsStatus(), loadOpenhandsStatus(),
+      ]);
+      if (!cancelled) timer = window.setTimeout(poll, 10000);
+    };
+    const pollCapabilities = async () => {
+      try {
+        await loadCodexCapabilities();
+      } finally {
+        if (!cancelled) capabilitiesTimer = window.setTimeout(pollCapabilities, 30000);
+      }
+    };
+    void poll();
+    void pollCapabilities();
     return () => {
-      window.clearInterval(id);
-      window.clearInterval(capabilitiesId);
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.clearTimeout(capabilitiesTimer);
     };
   }, [loadNexusStatus, loadLivingStatus, loadQuantumFoamStatus, loadWorldStatus, loadOpenclawVoiceStatus, loadExternalCapabilities, loadRuntimeTools, loadRuntimeDoctor, loadConnectorsStatus, loadGoogleOAuthStatus, loadAgentArchitecture, loadCodexStatus, loadCodexCapabilities, loadAgentsStatus, loadOpenhandsStatus]);
 
@@ -1653,13 +1743,18 @@ export default function App() {
   useEffect(() => {
     if (providerInitialized.current || providerChoices.length === 0) return;
     const local =
-      providerChoices.find((item) => item.id === "ouroboros" && item.enabled) ??
       providerChoices.find((item) => item.id === "ollama" && item.enabled) ??
+      providerChoices.find((item) => item.enabled && item.id !== "ouroboros") ??
+      providerChoices.find((item) => item.id === "ouroboros" && item.enabled) ??
       providerChoices.find((item) => item.enabled);
     if (!local) return;
     providerInitialized.current = true;
     setProvider(local.id);
-    setModel(local.id === "ollama" ? status.model?.active_base || local.defaultModel || local.models[0] || "llama3.2:latest" : local.defaultModel || local.models[0] || "living-runtime");
+    setModel(
+      local.id === "ollama"
+        ? (local.models.includes("ouroboros:latest") ? "ouroboros:latest" : status.model?.active_base || local.defaultModel || local.models[0] || "gemma4:latest")
+        : local.defaultModel || local.models[0] || "living-runtime"
+    );
   }, [providerChoices, status.model?.active_base]);
 
   function onProviderChange(nextProvider: string) {
@@ -2211,6 +2306,39 @@ export default function App() {
     );
   }
 
+  async function runAmbientSentinelDemo() {
+    const data = await perform("Ambient Sentinel PoC", () =>
+      api("/api/ouroboros/demo/run", {
+        method: "POST",
+        body: JSON.stringify({
+          inject_attack: true,
+          user_profile: {
+            name: sentinelName.trim() || undefined,
+            tone: sentinelTone,
+            age_group: sentinelTone === "zakelijk" ? "developer" : "elderly",
+            language: "nl",
+          },
+        }),
+      }),
+    );
+    if (data) setSentinelResult(data);
+  }
+
+  async function runGuidedApprenticeshipCycle(adapter: "mock" | "ollama" = "mock") {
+    const data = await perform("Guided Apprenticeship cycle", () =>
+      api("/trainer/apprenticeship/run", {
+        method: "POST",
+        body: JSON.stringify({
+          scenario: "scenarios/virus_popup.yaml",
+          adapter,
+          model: adapter === "ollama" ? model : "",
+          sync_to_hippocampus: true,
+        }),
+      }),
+    );
+    if (data) setApprenticeshipResult(data);
+  }
+
   async function runTests() {
     await perform("Run backend tests", () =>
       api<Record<string, unknown>>(OUROBOROS_BACKEND_CONTRACT.agentTool, {
@@ -2591,12 +2719,14 @@ export default function App() {
   const navItems: Array<{ id: ActiveTab; label: string; icon: ReactNode; hint: string }> = [
     { id: "agent-workspace", label: "Agent", icon: <BrainCircuit size={16} />, hint: "live agentic timeline" },
     { id: "chat", label: "Chat", icon: <MessageSquare size={16} />, hint: `${selfContext?.conversation_count ?? 0} chats` },
+    { id: "chess", label: "Chess", icon: <Gamepad2 size={16} />, hint: `${localModels.length || 1} Ollama` },
     { id: "tools", label: "Tools", icon: <Wrench size={16} />, hint: "shell + tests" },
     { id: "models", label: "Models", icon: <KeyRound size={16} />, hint: `${localModels.length} local / ${configuredKeyCount} keys / ${rooLoggedIn ? "Roo login" : "Roo off"}` },
     { id: "connectors", label: "Connectors", icon: <Plug size={16} />, hint: `${connectorEnabledCount}/${connectorTotal} on` },
     { id: "agents", label: "Agents", icon: <Bot size={16} />, hint: `${architectureAgents.length || agentArchitecture.agent_count || 0} roles / ${agentJobs.length} jobs` },
     { id: "memory", label: "Memory", icon: <History size={16} />, hint: `${records.total_count ?? 0} records` },
     { id: "trainer", label: "Trainer", icon: <Layers size={16} />, hint: trainerStatus?.status ?? "learning" },
+    { id: "art-11d", label: "ART-11D", icon: <Rocket size={16} />, hint: art11dStatus?.status ?? "bridge" },
     { id: "context", label: "Context", icon: <FolderTree size={16} />, hint: "workspace" },
   ];
   const selectedAgentJob = agentJobs.find((job) => job.job_id === selectedAgentJobId) ?? null;
@@ -2635,6 +2765,8 @@ export default function App() {
       ok: capabilityStatusOk(deepseekCapability?.status),
     },
   ];
+  const chatAppOnline = chatAppStatus?.reachable ?? false;
+  const chatAppLabel = chatAppOnline ? "online" : chatAppStatus?.status ?? "offline";
   const runtimeDoctorStatus = runtimeDoctor.status ?? "unknown";
   const runtimeDoctorOk = runtimeDoctorStatus === "ready";
   const runtimeDoctorBlockers = Array.isArray(runtimeDoctor.blockers) ? runtimeDoctor.blockers.slice(0, 3) : [];
@@ -2682,6 +2814,17 @@ export default function App() {
               <em>{item.value}</em>
             </button>
           ))}
+        </div>
+
+        <div className={`chat-launcher ${chatAppOnline ? "online" : "warn"}`}>
+          <div>
+            <strong>Ouroboros Chat</strong>
+            <span>{chatAppLabel} · poort {chatAppStatus?.port ?? 1421}</span>
+          </div>
+          <button type="button" onClick={launchOuroborosChat} disabled={chatAppLaunching} title={chatAppStatus?.message ?? "Start de standalone Ouroboros Chat UI"}>
+            {chatAppLaunching ? <RefreshCw size={15} /> : <Rocket size={15} />}
+            <span>{chatAppOnline ? "Open" : "Start"}</span>
+          </button>
         </div>
 
         <label>
@@ -3022,6 +3165,10 @@ export default function App() {
           </>
         )}
 
+        {activeTab === "chess" && (
+          <ChessPanel api={api} localModels={localModels} model={model} onModelChange={setModel} />
+        )}
+
         {activeTab === "tools" && (
           <section className="single-lane">
             <section className="panel">
@@ -3060,6 +3207,65 @@ export default function App() {
                 <button onClick={() => loopAction("abort")} disabled={busy}>
                   <CircleStop size={15} /> Abort
                 </button>
+              </div>
+            </section>
+
+            <section className="panel">
+              <PanelHeader title="Ambient Sentinel PoC & Guided Apprenticeship (CPU)" />
+              <form
+                className="tool-grid"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void runAmbientSentinelDemo();
+                }}
+              >
+                <label htmlFor="sentinel-user-name">
+                  Gebruikersnaam (profiel)
+                  <input
+                    id="sentinel-user-name"
+                    value={sentinelName}
+                    onChange={(event) => setSentinelName(event.target.value)}
+                    placeholder="Bijv. Mevrouw De Vries"
+                  />
+                </label>
+                <label htmlFor="sentinel-user-tone">
+                  Empathie-toon
+                  <select
+                    id="sentinel-user-tone"
+                    value={sentinelTone}
+                    onChange={(event) => setSentinelTone(event.target.value as "warm" | "rustig" | "zakelijk")}
+                  >
+                    <option value="rustig">Rustig</option>
+                    <option value="warm">Warm</option>
+                    <option value="zakelijk">Zakelijk / Dev</option>
+                  </select>
+                </label>
+                <button type="submit" disabled={busy}>
+                  <ShieldCheck size={15} /> Start Ambient Sentinel simulatie
+                </button>
+                <button type="button" onClick={() => void runGuidedApprenticeshipCycle("mock")} disabled={busy}>
+                  <BrainCircuit size={15} /> Apprenticeship (veilig / CPU)
+                </button>
+                <button type="button" onClick={() => void runGuidedApprenticeshipCycle("ollama")} disabled={busy}>
+                  <Rocket size={15} /> Apprenticeship (lokaal Ollama)
+                </button>
+              </form>
+              <div aria-live="polite" style={{ marginTop: 12, display: "grid", gap: 10 }}>
+                {sentinelResult && (
+                  <div className="info-card">
+                    <strong>
+                      Ambient Sentinel · {sentinelResult.anomaly?.severity ?? "?"} (delta {sentinelResult.anomaly?.delta_score ?? "?"}) · {sentinelResult.resolution?.status ?? "?"}
+                    </strong>
+                    <p style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>{sentinelResult.user_message}</p>
+                  </div>
+                )}
+                {apprenticeshipResult && (
+                  <div className="info-card">
+                    <strong>
+                      Guided Apprenticeship · {apprenticeshipResult.passed_cycles ?? 0}/{apprenticeshipResult.total_cycles ?? 0} geslaagd · Hippocampus-regels gesynct: {apprenticeshipResult.hippocampus_rules_synced ?? 0}
+                    </strong>
+                  </div>
+                )}
               </div>
             </section>
           </section>
@@ -3397,8 +3603,108 @@ export default function App() {
           <ContextPanel api={api} contextData={contextData} approval={approval} approvalReady={approvalReady} />
         )}
 
+        {activeTab === "art-11d" && (
+          <ART11DPanel
+            api={api}
+            status={art11dStatus}
+            bubbleInput={art11dBubbleInput}
+            bubbleResult={art11dBubbleResult}
+            setBubbleInput={setArt11dBubbleInput}
+            setBubbleResult={setArt11dBubbleResult}
+          />
+        )}
+
       </section>
     </main>
+  );
+}
+
+function ART11DPanel({
+  api,
+  status,
+  bubbleInput,
+  bubbleResult,
+  setBubbleInput,
+  setBubbleResult,
+}: {
+  api: <T>(path: string, init?: any) => Promise<T>;
+  status: { status: string; art_keywords?: string[]; geometry_constants?: Record<string, number> } | null;
+  bubbleInput: string;
+  bubbleResult: Record<string, unknown> | null;
+  setBubbleInput: (value: string) => void;
+  setBubbleResult: (value: Record<string, unknown> | null) => void;
+}) {
+  const [compiling, setCompiling] = useState(false);
+  const compileBubble = async () => {
+    if (!bubbleInput.trim()) return;
+    setCompiling(true);
+    try {
+      const result = await api<{ result: Record<string, unknown> }>(OUROBOROS_BACKEND_CONTRACT.art11dBubbleCompile, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: bubbleInput }),
+      });
+      setBubbleResult(result.result);
+    } catch (error: any) {
+      setBubbleResult({ status: "error", reason: error?.message || String(error) });
+    } finally {
+      setCompiling(false);
+    }
+  };
+  return (
+    <section className="tab-panel">
+      <h2>ART-11D Bridge</h2>
+      <p>Agent Reinforcement Trainer concepts mapped to the 11D bubble.</p>
+
+      <section className="panel">
+        <div className="panel-header">
+          <h3>Bridge Status</h3>
+        </div>
+        <div className="kv-grid">
+          <div className="kv-row">
+            <span>Status</span>
+            <span>{status?.status ?? "loading"}</span>
+          </div>
+          {status?.art_keywords && (
+            <div className="kv-row">
+              <span>ART Keywords</span>
+              <span>{status.art_keywords.join(", ")}</span>
+            </div>
+          )}
+          {status?.geometry_constants && (
+            <div className="kv-row">
+              <span>Geometry</span>
+              <span>vol {status.geometry_constants.unit_volume?.toFixed(4) ?? "-"} / surf {status.geometry_constants.unit_surface?.toFixed(4) ?? "-"}</span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-header">
+          <h3>Bubble Compiler</h3>
+        </div>
+        <div className="field-row">
+          <input
+            type="text"
+            placeholder="Type text to compile into ART-aware 11D bubble..."
+            value={bubbleInput}
+            onChange={(e) => setBubbleInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") compileBubble(); }}
+            style={{ flex: 1 }}
+          />
+          <button onClick={compileBubble} disabled={compiling}>
+            {compiling ? "Compiling..." : "Compile"}
+          </button>
+        </div>
+        {bubbleResult && (
+          <details open>
+            <summary>Bubble result</summary>
+            <pre>{JSON.stringify(bubbleResult, null, 2)}</pre>
+          </details>
+        )}
+      </section>
+    </section>
   );
 }
 
@@ -4270,7 +4576,7 @@ function GoogleOAuthSetupPanel({
         </label>
         <label className="oauth-wide-field">
           <span>Redirect URI</span>
-          <input value={redirectUri || status.redirect_uri || ""} onChange={(event) => onRedirectUriChange(event.target.value)} placeholder={status.redirect_uri || "http://127.0.0.1:8010/api/cockpit/connectors/google/oauth/callback"} />
+          <input value={redirectUri || status.redirect_uri || ""} onChange={(event) => onRedirectUriChange(event.target.value)} placeholder={status.redirect_uri || "https://philip-wintrip.nl/Ouroboros/api/cockpit/connectors/google/oauth/callback"} />
         </label>
         <label className="oauth-wide-field">
           <span>Client JSON</span>

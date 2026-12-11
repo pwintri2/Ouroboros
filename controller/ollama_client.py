@@ -26,9 +26,9 @@ def resolve_model_name(model: str | None) -> str:
 
 # Dit is de fallback als we geen specifieke persona meesturen
 DEFAULT_SYSTEM_PROMPT = """
-Je bent Wintrip, een onverbiddelijke, briljante lokale macOS Assistent.
-Je spreekt uitsluitend Nederlands. Je bent GEEN ChatGPT.
-Je draait 100% lokaal via Ollama op de machine van de gebruiker.
+Je bent Ouroboros, de privacy-first lokale AI-assistent van Wintrip AI.
+Je antwoordt concreet, eerlijk en controleerbaar in helder Nederlands.
+Je draait 100% lokaal via Ollama, verzint geen uitgevoerde acties of bestanden en respecteert expliciete Akkoord-goedkeuring voor muterende acties.
 """
 
 class OllamaClient:
@@ -58,28 +58,42 @@ class OllamaClient:
     def select_model(self, requested: str = None, role: str = "") -> str:
         return select_ollama_model(requested=requested, role=role, list_models=self.list_models)
 
-    def chat(self, user_input, history=None, model=None, system_prompt=None):
+    def chat(self, user_input, history=None, model=None, system_prompt=None, images=None):
         if history is None: history = []
         requested_model = model if model else ""
         target_model = self.select_model(requested_model, role=system_prompt or "")
         
-        # Bepaal de juiste system prompt (Persona)
-        active_system_prompt = system_prompt if system_prompt else DEFAULT_SYSTEM_PROMPT
+        # Bepaal de juiste system prompt (Persona) met CPU-vriendelijke bovengrens
+        active_system_prompt = str(system_prompt if system_prompt else DEFAULT_SYSTEM_PROMPT)
+        max_sys_chars = int(os.getenv("OLLAMA_MAX_SYSTEM_CHARS", "1400"))
+        if max_sys_chars > 0 and len(active_system_prompt) > max_sys_chars:
+            active_system_prompt = active_system_prompt[:max_sys_chars].rstrip() + "\n[context ingekort voor snelle lokale verwerking]"
         
         # 1. Start met de System Prompt
         messages = [{"role": "system", "content": active_system_prompt}]
         
-        # 2. Voeg de voorgaande chatgeschiedenis toe (Het Geheugen!)
-        messages.extend(history)
+        # 2. Voeg de voorgaande chatgeschiedenis toe (Het Geheugen, begrensd op laatste 6 turns)
+        messages.extend(list(history)[-6:])
         
         # 3. Voeg de nieuwe vraag van de gebruiker toe
-        messages.append({"role": "user", "content": user_input})
+        user_message = {"role": "user", "content": user_input}
+        if images:
+            user_message["images"] = list(images)
+        messages.append(user_message)
         
+        num_predict = int(os.getenv("OLLAMA_NUM_PREDICT", "384"))
+        num_ctx = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
+        read_timeout = int(os.getenv("OLLAMA_CHAT_TIMEOUT", "85"))
         try:
             response = requests.post(
                 f"{self.base_url}/api/chat",
-                json={"model": target_model, "messages": messages, "stream": False, "options": {"temperature": 0.15}},
-                timeout=120,
+                json={
+                    "model": target_model,
+                    "messages": messages,
+                    "stream": False,
+                    "options": {"temperature": 0.15, "num_predict": num_predict, "num_ctx": num_ctx},
+                },
+                timeout=read_timeout,
             )
             response.raise_for_status()
             return response.json().get("message", {}).get("content", "")

@@ -1620,6 +1620,52 @@ async def project_structure(source: str = "auto") -> dict[str, Any]:
     return _annotate_context_source(get_project_structure_summary(prefer_bridge=_context_prefer_bridge(source)), source)
 
 
+
+
+class ApprenticeshipRunRequest(BaseModel):
+    scenario: str = Field("scenarios/virus_popup.yaml", description="Scenario path in scenarios/ or 'all'")
+    adapter: str = Field("mock", description="Adapter: 'mock' or 'ollama'")
+    model: str = Field("", description="Optional Ollama model name when adapter='ollama'")
+    sync_to_hippocampus: bool = Field(False, description="Index passed distilled rules into Hippocampus")
+
+
+class ArchiveFailedJobsRequest(BaseModel):
+    approval: str = Field("", description="Exact approval phrase: Akkoord")
+
+
+@trainer_pipeline_router.get("/apprenticeship/status")
+async def trainer_apprenticeship_status() -> dict[str, Any]:
+    """Status of CPU-friendly Guided Behavioral Apprenticeship (scenarios, rules, cycles)."""
+    from controller.apprenticeship_service import get_apprenticeship_status
+
+    return get_apprenticeship_status()
+
+
+@trainer_pipeline_router.post("/apprenticeship/run")
+async def trainer_apprenticeship_run(req: ApprenticeshipRunRequest) -> dict[str, Any]:
+    """Run a safe Guided Behavioral Apprenticeship cycle (local-only, no shell/network side effects)."""
+    from controller.apprenticeship_service import run_apprenticeship
+
+    try:
+        return await asyncio.to_thread(
+            run_apprenticeship,
+            scenario=req.scenario,
+            adapter=req.adapter,
+            model=req.model,
+            sync_to_hippocampus=req.sync_to_hippocampus,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@trainer_pipeline_router.post("/jobs/archive-failed")
+async def trainer_archive_failed_jobs(req: ArchiveFailedJobsRequest) -> dict[str, Any]:
+    """Archive failed historical GPU trainer jobs (requires Akkoord)."""
+    from controller.trainer_jobs import archive_failed_jobs
+
+    return archive_failed_jobs(approval=req.approval)
+
+
 def init_trainer_pipeline(app: Any) -> None:
     """Initialize trainer pipeline routes."""
     app.include_router(trainer_pipeline_router)

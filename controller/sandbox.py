@@ -2,8 +2,46 @@ import docker
 import os
 import tempfile
 import time
+import uuid
 import requests
 from controller.reflector import Reflector
+
+
+def _workspace_dir() -> str:
+    return os.path.abspath(
+        os.getenv("WINTRIP_WORKSPACE")
+        or os.path.join(os.path.dirname(__file__), "..")
+    )
+
+
+def _to_host_path(container_path: str) -> str:
+    """Translate container-local /workspace paths to host paths for Docker-out-of-Docker bind mounts."""
+    abs_path = os.path.abspath(container_path)
+    host_ws = (os.getenv("WINTRIP_HOST_WORKSPACE") or "").strip()
+    if not host_ws:
+        return abs_path
+    ws = _workspace_dir()
+    if abs_path == ws:
+        return os.path.abspath(host_ws)
+    prefix = ws + os.sep
+    if abs_path.startswith(prefix):
+        rel = os.path.relpath(abs_path, ws)
+        return os.path.join(os.path.abspath(host_ws), rel)
+    return abs_path
+
+
+def _sandbox_temp_dir() -> str:
+    """Return a host-visible temp directory when running inside a Docker backend container."""
+    host_ws = (os.getenv("WINTRIP_HOST_WORKSPACE") or "").strip()
+    if host_ws:
+        shared_tmp = os.path.join(_workspace_dir(), "tmp", "sandbox")
+        try:
+            os.makedirs(shared_tmp, exist_ok=True)
+        except OSError:
+            pass
+        if os.path.isdir(shared_tmp):
+            return shared_tmp
+    return tempfile.gettempdir()
 
 # ---------------------------------------------------------------------------
 # Sandbox hardening defaults (Phase 7.X — wintrip-soc-008)
@@ -58,9 +96,10 @@ class SandboxExecutor:
         print("\n" + "="*40)
         print("🚧 [Sandbox]: AI Code wordt in quarantaine geplaatst...")
         
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as temp_script:
+        sandbox_tmp = _sandbox_temp_dir()
+        script_path = os.path.join(sandbox_tmp, f"sandbox_{uuid.uuid4().hex}.py")
+        with open(script_path, mode="w", encoding="utf-8") as temp_script:
             temp_script.write(code)
-            script_path = temp_script.name
 
         container = None
         started_at = time.time()
@@ -76,16 +115,18 @@ class SandboxExecutor:
         
         try:
             # Veilige datatunnel maken indien deze niet bestaat
-            host_data_dir = "/app/data/speeltuin"
-            os.makedirs(host_data_dir, exist_ok=True)
+            data_dir = os.path.abspath(os.path.join(_workspace_dir(), "data", "speeltuin"))
+            os.makedirs(data_dir, exist_ok=True)
+            host_script_path = _to_host_path(script_path)
+            host_data_dir = _to_host_path(data_dir)
             
             print("⚙️  [Sandbox]: Container wordt opgestart en code wordt uitgevoerd...")
             # Bouw hardened container-configuratie op basis van _SANDBOX_DEFAULTS
             container_config = dict(_SANDBOX_DEFAULTS)
             container_config["command"] = "python /script.py"
             container_config["volumes"] = {
-                script_path:    {"bind": "/script.py",  "mode": "ro"},
-                host_data_dir:  {"bind": "/app/data",   "mode": "rw"},
+                host_script_path: {"bind": "/script.py", "mode": "ro"},
+                host_data_dir:    {"bind": "/app/data",  "mode": "rw"},
             }
             # Netwerk: alleen inschakelen als de aanroeper dat expliciet vraagt
             # (bijv. web_ingest). Code-executie altijd netwerk-loos.

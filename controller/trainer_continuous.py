@@ -44,7 +44,7 @@ except Exception as exc:
         }
 
 
-SUPPORTED_CONTINUOUS_METHODS = (TrainerMethod.LITGPT.value, TrainerMethod.UNSLOOTH.value)
+SUPPORTED_CONTINUOUS_METHODS = (TrainerMethod.LITGPT.value, TrainerMethod.UNSLOOTH.value, TrainerMethod.APPRENTICESHIP.value)
 APPROVAL_PHRASE = "Akkoord"
 _STATE_LOCK = threading.Lock()
 _WORKER_THREAD: threading.Thread | None = None
@@ -72,8 +72,9 @@ def _default_state() -> dict[str, Any]:
         "interval_seconds": 300,
         "execute_training": False,
         "base_models": {
-            TrainerMethod.LITGPT.value: "llama3.2:latest",
+            TrainerMethod.LITGPT.value: "gemma4:latest",
             TrainerMethod.UNSLOOTH.value: "unsloth/tinyllama-bnb-4bit",
+            TrainerMethod.APPRENTICESHIP.value: "ouroboros:latest",
         },
         "lora": {"r": 8, "alpha": 16, "dropout": 0.05},
         "training": {"learning_rate": 2e-4, "batch_size": 1, "epochs": 1},
@@ -120,13 +121,21 @@ def get_continuous_status() -> dict[str, Any]:
     if state.get("enabled") and not (_WORKER_THREAD and _WORKER_THREAD.is_alive()):
         _ensure_worker()
     approved_count = count_approved_records()
+    from controller.apprenticeship_service import get_apprenticeship_status, has_cuda_gpu
+
+    gpu_available = has_cuda_gpu()
     state.update(
         {
             "approved_dataset_records": approved_count,
             "new_records_available": max(0, approved_count - int(state.get("last_seen_approved_count") or 0)),
             "worker_alive": bool(_WORKER_THREAD and _WORKER_THREAD.is_alive()),
+            "hardware": {
+                "gpu_available": gpu_available,
+                "recommended_method": "unsloth" if gpu_available else TrainerMethod.APPRENTICESHIP.value,
+            },
             "litgpt": get_litgpt_status(),
             "unsloth": get_unsloth_status(),
+            "apprenticeship": get_apprenticeship_status(),
         }
     )
     return state
@@ -392,7 +401,47 @@ def _create_or_run_job(
                 batch_size=int(training.get("batch_size", 1)),
                 epochs=int(training.get("epochs", 1)),
             )
+        elif method == TrainerMethod.APPRENTICESHIP.value:
+            from controller.apprenticeship_service import run_apprenticeship
+
+            result = run_apprenticeship(
+                scenario="scenarios/virus_popup.yaml",
+                adapter="mock",
+                sync_to_hippocampus=False,
+            )
+            update_job_state(
+                job["job_id"],
+                JobState.ONLINE if result.get("passed_cycles", 0) > 0 else JobState.DATASET_READY,
+                f"Guided apprenticeship completed: {result.get('passed_cycles', 0)}/{result.get('total_cycles', 0)} pass",
+            )
+            return {
+                "job_id": job["job_id"],
+                "method": method,
+                "base_model": base_model,
+                "dataset_path": dataset_path,
+                "record_count": record_count,
+                "state": JobState.ONLINE.value if result.get("passed_cycles", 0) > 0 else JobState.DATASET_READY.value,
+                "training_result": result,
+            }
         elif method == TrainerMethod.UNSLOOTH.value:
+            from controller.apprenticeship_service import has_cuda_gpu
+
+            if not has_cuda_gpu():
+                reason = "unavailable_no_gpu: Unsloth vereist een CUDA GPU; gebruik method='apprenticeship' op deze CPU-VPS."
+                update_job_state(job["job_id"], JobState.DATASET_READY, f"Unsloth skipped: {reason}")
+                return {
+                    "job_id": job["job_id"],
+                    "method": method,
+                    "base_model": base_model,
+                    "dataset_path": dataset_path,
+                    "record_count": record_count,
+                    "state": JobState.DATASET_READY.value,
+                    "training_result": {
+                        "status": "unavailable_no_gpu",
+                        "reason": reason,
+                        "fake_success": False,
+                    },
+                }
             runtime = get_unsloth_status()
             if not runtime.get("runtime_ready"):
                 reason = str(runtime.get("reason") or "Unsloth runtime is not executable.")

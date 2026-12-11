@@ -15,11 +15,29 @@ from ouroboros_esoteric.memory_lattice import MemoryKind, OuroborosMemoryLattice
 from ouroboros_esoteric.social_memory import SocialMemoryComplex
 
 
+def _resolve_repo_path(env_key: str, folder_name: str, legacy_path: str) -> str:
+    import os
+
+    configured = str(os.getenv(env_key) or "").strip()
+    if configured:
+        return configured
+    ws = Path(os.getenv("WINTRIP_WORKSPACE") or "/workspace")
+    candidates = [
+        ws / folder_name,
+        Path("/var/www/philip-wintrip.nl/html/Ouroboros") / folder_name,
+        Path(legacy_path),
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate.resolve())
+    return legacy_path
+
+
 DEFAULT_EXTERNAL_REPOS: dict[str, str] = {
-    "guaardvark": "/home/pwintri2/guaardvark",
-    "surfsense": "/home/pwintri2/SurfSense",
-    "mengram": "/home/pwintri2/mengram",
-    "memoryos": "/home/pwintri2/memoryos",
+    "guaardvark": _resolve_repo_path("WINTRIP_GUAARDVARK_PATH", "guaardvark", "/home/pwintri2/guaardvark"),
+    "surfsense": _resolve_repo_path("WINTRIP_SURFSENSE_PATH", "SurfSense", "/home/pwintri2/SurfSense"),
+    "mengram": _resolve_repo_path("WINTRIP_MENGRAM_PATH", "mengram", "/home/pwintri2/mengram"),
+    "memoryos": _resolve_repo_path("WINTRIP_MEMORYOS_PATH", "memoryos", "/home/pwintri2/memoryos"),
 }
 
 _SKIP_DIRS = {

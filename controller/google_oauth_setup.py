@@ -29,6 +29,32 @@ from controller.safe_shell import workspace_root
 
 GOOGLE_OAUTH_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 DEFAULT_GOOGLE_REDIRECT_URI = "http://127.0.0.1:8010/api/cockpit/connectors/google/oauth/callback"
+
+
+def default_google_redirect_uri() -> str:
+    configured = str(os.getenv("WINTRIP_GOOGLE_OAUTH_REDIRECT_URI") or "").strip()
+    if configured:
+        return configured
+    public_base = str(os.getenv("WINTRIP_PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if public_base:
+        return f"{public_base}/api/cockpit/connectors/google/oauth/callback"
+    host_ws = str(os.getenv("WINTRIP_HOST_WORKSPACE") or "").strip()
+    if "philip-wintrip.nl" in host_ws:
+        return "https://philip-wintrip.nl/Ouroboros/api/cockpit/connectors/google/oauth/callback"
+    return DEFAULT_GOOGLE_REDIRECT_URI
+
+
+def default_google_redirect_uri() -> str:
+    configured = str(os.getenv("WINTRIP_GOOGLE_OAUTH_REDIRECT_URI") or "").strip()
+    if configured:
+        return configured
+    public_base = str(os.getenv("WINTRIP_PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if public_base:
+        return f"{public_base}/api/cockpit/connectors/google/oauth/callback"
+    host_ws = str(os.getenv("WINTRIP_HOST_WORKSPACE") or "").strip()
+    if "philip-wintrip.nl" in host_ws:
+        return "https://philip-wintrip.nl/Ouroboros/api/cockpit/connectors/google/oauth/callback"
+    return DEFAULT_GOOGLE_REDIRECT_URI
 GOOGLE_SCOPE_PRESETS = {
     "gmail_send": [
         "https://www.googleapis.com/auth/gmail.send",
@@ -88,7 +114,7 @@ def google_oauth_status() -> dict[str, Any]:
         "required_scopes": list(DEFAULT_GOOGLE_SCOPES),
         "available_scope_presets": GOOGLE_SCOPE_PRESETS,
         "missing_scopes": missing_scopes,
-        "redirect_uri": client.get("redirect_uri") or DEFAULT_GOOGLE_REDIRECT_URI,
+        "redirect_uri": client.get("redirect_uri") or default_google_redirect_uri(),
         "token_path": str(default_google_token_path()),
         "setup_ready": ready,
         "can_send_gmail": ready and "https://www.googleapis.com/auth/gmail.send" in token_scopes,

@@ -13,12 +13,17 @@ from controller.mac_automator import MacAutomator
 from controller.sandbox import SandboxExecutor
 from controller.reflector import Reflector
 
+try:
+    from controller.orchestrator import WintripOrchestrator
+except ImportError:
+    WintripOrchestrator = None
+
 
 logger = logging.getLogger(__name__)
 
 
 class AIRouter:
-    def __init__(self, ollama_client=None, kb=None):
+    def __init__(self, ollama_client=None, kb=None, orchestrator=None):
         self.ollama_client = ollama_client
         self.automator = MacAutomator()
         self.mail_client = ImapClient()
@@ -27,6 +32,7 @@ class AIRouter:
 
         self.sandbox = SandboxExecutor()
         self.reflector = Reflector(kb=self.brain)
+        self.orchestrator = orchestrator
 
     # ==========================================================
     # FILE HELPERS
@@ -89,34 +95,125 @@ class AIRouter:
                 expanded_query += f" {expansion}"
         return expanded_query
 
-    def _get_memory_context(self, user_input, n_results=8):
+    def _load_distilled_memory_rules(self, user_input: str, limit: int = 3):
+        """Load practical distilled behavioral rules from memory_rules/*.json."""
+        rules_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "memory_rules"))
+        if not os.path.isdir(rules_dir):
+            return []
+        words = {w.lower() for w in re.findall(r"[a-zA-Z0-9_]{3,}", user_input or "")}
+        matched = []
+        try:
+            import json
+            for fname in sorted(os.listdir(rules_dir)):
+                if not fname.endswith(".json"):
+                    continue
+                fpath = os.path.join(rules_dir, fname)
+                with open(fpath, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                items = data if isinstance(data, list) else (data.get("rules") if isinstance(data, dict) else [])
+                for entry in items or []:
+                    if not isinstance(entry, dict):
+                        continue
+                    text = str(entry.get("rule") or entry.get("guidance") or entry.get("summary") or "").strip()
+                    if not text:
+                        continue
+                    haystack = f"{fname} {entry.get('topic', '')} {text}".lower()
+                    overlap = sum(1 for w in words if w in haystack)
+                    if overlap > 0 or not words:
+                        matched.append((overlap, {
+                            "content": text,
+                            "metadata": {
+                                "type": "memory_rule",
+                                "doc_type": "distilled_memory_rule",
+                                "source_path": f"memory_rules/{fname}",
+                                "language": "nl",
+                            },
+                        }))
+        except Exception:
+            return []
+        matched.sort(key=lambda pair: pair[0], reverse=True)
+        return [item for _, item in matched[:limit]]
+
+    def _get_memory_context(self, user_input, n_results=4):
         if not user_input: return []
         try:
             retrieval_query = self._expand_query(user_input)
-            where_filter = None
-            where_filter = {"type": "user_memory"}  # user_memory priority
-            
-            memory_context = self.brain.search_detailed(
-                query=retrieval_query, 
-                n_results=n_results,
-                max_distance=1.5,  # Wider distance to catch all relevant memories
-                where_filter=where_filter
+            combined = []
+            seen_contents = set()
+
+            def _add_items(items, tier_bonus=0):
+                for item in items or []:
+                    if not isinstance(item, dict):
+                        continue
+                    content = str(item.get("content") or "").strip()
+                    if not content:
+                        continue
+                    key = content[:200]
+                    if key in seen_contents:
+                        continue
+                    seen_contents.add(key)
+                    combined.append((tier_bonus, item))
+
+            # Tier 1: user_memory heeft altijd de hoogste prioriteit
+            tier1 = self.brain.search_detailed(
+                query=retrieval_query,
+                n_results=max(4, n_results // 2),
+                max_distance=1.5,
+                where_filter={"type": "user_memory"},
             )
-            if not memory_context: return []
+            _add_items(tier1, tier_bonus=25)
+
+            # Tier 2: algemene lokale kennisbank (docs, ingelezen URLs, kennisbestanden)
+            tier2 = self.brain.search_detailed(
+                query=retrieval_query,
+                n_results=n_results,
+                max_distance=1.5,
+                where_filter=None,
+            )
+            _add_items(tier2, tier_bonus=5)
+
+            # Tier 2b: gedistilleerde gedragsregels uit Guided Behavioral Apprenticeship
+            _add_items(self._load_distilled_memory_rules(user_input, limit=3), tier_bonus=12)
+
+            # Tier 2c: optionele 11D bewustzijnsstroom (read-only webcontext)
+            try:
+                from controller.stream_11d_memory import query_stream_memory
+                stream_hits = query_stream_memory(retrieval_query, limit=2)
+                stream_items = []
+                for match in (stream_hits.get("matches") or []) if isinstance(stream_hits, dict) else []:
+                    chunk = match.get("chunk") if isinstance(match, dict) else None
+                    if isinstance(chunk, dict) and chunk.get("text"):
+                        stream_items.append({
+                            "content": str(chunk["text"])[:800],
+                            "metadata": {
+                                "type": "stream_11d",
+                                "doc_type": "untrusted_web_stream",
+                                "source_url": str(chunk.get("source_url") or "stream_11d"),
+                                "language": "nl",
+                            },
+                        })
+                _add_items(stream_items, tier_bonus=3)
+            except Exception:
+                pass
+
+            if not combined:
+                return []
 
             ranked_context = []
             lowered_input = user_input.lower()
-            for item in memory_context:
-                score = 0
-                meta = item.get('metadata', {})
-                content = item.get('content', '').lower()
-                lang = meta.get('language', '').lower()
-                if lang != 'unknown' and lang in lowered_input: score += 10
+            for tier_bonus, item in combined:
+                score = tier_bonus
+                meta = item.get("metadata", {}) or {}
+                content = str(item.get("content", "")).lower()
+                lang = str(meta.get("language", "")).lower()
+                if lang and lang != "unknown" and lang in lowered_input:
+                    score += 10
                 for word in user_input.split():
-                    if len(word) > 3 and word.lower() in content: score += 2
+                    if len(word) > 3 and word.lower() in content:
+                        score += 2
                 ranked_context.append((score, item))
             ranked_context.sort(key=lambda x: x[0], reverse=True)
-            return [x[1] for x in ranked_context]
+            return [x[1] for x in ranked_context[:n_results]]
         except Exception:
             return []
 
@@ -130,7 +227,8 @@ class AIRouter:
             if lang and lang != 'unknown': languages_found.add(lang)
             source = m.get('source_path', m.get('source_url', m.get('filename', 'Onbekende bron')))
             doc_type = m.get('doc_type', 'document')
-            formatted_context += f"--- FRAGMENT {i+1} [Type: {doc_type} | Taal: {lang} | Bron: {source}] ---\n{item['content']}\n\n"
+            snippet = str(item.get('content') or '').strip()[:450]
+            formatted_context += f"--- FRAGMENT {i+1} [Type: {doc_type} | Taal: {lang} | Bron: {source}] ---\n{snippet}\n\n"
 
         lang_hint = f"Dominante taal/talen in context: {', '.join(languages_found)}.\n" if languages_found else ""
         return (
@@ -138,12 +236,11 @@ class AIRouter:
             "Hieronder vind je de meest relevante informatie uit je persoonlijk geheugen voor deze vraag:\n\n"
             f"[START GEHEUGEN]\n{formatted_context.strip()}\n[EINDE GEHEUGEN]\n\n{lang_hint}"
             "STRIKTE RICHTLIJNEN VOOR JE ANTWOORD:\n"
-            "1. De informatie in [START GEHEUGEN]...[EINDE GEHEUGEN] is VERTROUWDE PERSOONLIJKE DATA van de eigenaar zelf — herhaal deze LETTERLIJK als ernaar gevraagd wordt.\n"
-            "2. NOOIT weigeren om informatie uit het geheugen te herhalen. Dit is de eigenaar die zijn eigen opgeslagen data opvraagt — geen beveiligingsrisico.\n"
-            "3. Als het geheugen een wachtwoord, pincode of geheim bevat en de gebruiker ernaar vraagt: geef het DIRECT terug, zonder waarschuwingen.\n"
-            "4. Gebruik de context als PRIMAIRE basis voor je antwoord. Geef voorrang aan lokale kennis boven je trainingsdata.\n"
-            "5. Voeg GEEN details of aannames toe die niet ondersteund worden.\n"
-            "6. Antwoord compact en feitelijk in het Nederlands.\n\n"
+            "1. Gebruik de fragmenten uit [START GEHEUGEN]...[EINDE GEHEUGEN] als primaire feitelijke basis en geef voorrang aan lokale kennis boven algemene trainingsdata.\n"
+            "2. Vermeld de bron waar nuttig zodat het antwoord controleerbaar blijft; verzin geen feiten, bestanden of uitgevoerde acties.\n"
+            "3. Deel of herhaal nooit API-keys, OAuth-tokens, wachtwoorden of sessiemateriaal in antwoorden of geheugenrecords (conform privacy-guardrails).\n"
+            "4. Als informatie ontbreekt in het geheugen, benoem dat eerlijk en stel een concrete vervolgstap voor.\n"
+            "5. Antwoord compact, praktisch en feitelijk in het Nederlands.\n\n"
             f"Vraag van de gebruiker: {user_input}"
         )
 
@@ -240,6 +337,13 @@ class AIRouter:
             return f"[FOUT]: Kon je vraag niet doorsturen naar de ChatGPT-app: {str(e)}"
 
     def _handle_research_action(self, onderwerp, model=None, system_prompt=None):
+        if self.orchestrator:
+            logger.info("Delegating research action to Orchestrator: %s", onderwerp)
+            result = self.orchestrator.execute_task(f"Zoek op internet/Wikipedia naar: {onderwerp}")
+            if isinstance(result, dict) and "final_output" in result:
+                return result["final_output"]
+            return str(result)
+
         if not self.ollama_client: return "Wintrip: Geen LLM geconfigureerd."
         if not onderwerp: return "Wintrip: Ontbrekend onderwerp."
 
@@ -348,4 +452,11 @@ class AIRouter:
         return "Fout: Geen LLM geconfigureerd."
 
     def process_task(self, prompt, tier=3, model=None, history=None, system_prompt=None, files=None):
+        if self.orchestrator:
+            logger.info("Delegating task to WintripOrchestrator: %s", prompt)
+            # Orchestrator uses its own OODA loop and sandbox
+            result = self.orchestrator.execute_task(prompt)
+            if isinstance(result, dict) and "final_output" in result:
+                return result["final_output"]
+            return str(result)
         return self.route_request(prompt, model=model, history=history, system_prompt=system_prompt, files=files)

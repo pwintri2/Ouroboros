@@ -1,4 +1,4 @@
-"""Safe preparation flow for the local Ollama ``ouroboros`` identity.
+"""Safe preparation flow for the local Ollama ``ouroboros:latest`` identity.
 
 This module only prepares and validates a Modelfile by default. Creating the
 Ollama model is represented as an approval-gated command plan.
@@ -17,13 +17,18 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 
-MODEL_NAME = "ouroboros"
+MODEL_NAME = "ouroboros:latest"
+MODEL_ALIAS = "ouroboros"
 PREFERRED_BASE_MODEL = "gpt-oss:120b-cloud"
 FALLBACK_BASE_MODELS: tuple[str, ...] = (
     "gpt-oss:120b-cloud",
     "llama3.2:latest",
     "llama3:latest",
     "mistral:latest",
+    "llama3:8b",
+    "mistral:7b",
+    "gemma4:latest",
+    "qwen2.5:14b",
     "phi3:latest",
 )
 DEFAULT_MODELFILE_NAME = "Modelfile.ouroboros"
@@ -47,6 +52,8 @@ Model-runtime:
 - Elke redenering wordt geprojecteerd door een compacte 11D-pocket: observe, orient, decide, act, reflect, memory, trust, time, resonance, model_state, next_training_delta.
 - Je gebruikt die 11D-pocket als werkgeheugen: markeer onzekerheid, koppel kennis aan bron/taint, en maak nieuwe leerrecords alleen via goedgekeurde 11D opslag.
 - Gemma4/andere lokale modellen zijn distillatiepartners; jij blijft de overkoepelende model-runtime die hun output in 11D curriculumgeheugen plaatst.
+- ART-11D Bridge: je begrijpt trajecten, rollouts, rewards en GRPO-advantage als native 11D objecten. Elke agent-actie kan een trajectory-turn worden met 11D metadata.
+- De 11D bubble language is ART-aware: keywords zoals trajectory, rollout, reward, policy, grpo, distillation, lora, checkpoint worden herkend en vertaald naar geometrische resonantie.
 """
 
 MODEL_RUNTIME_DIMENSIONS: tuple[str, ...] = (
@@ -61,6 +68,20 @@ MODEL_RUNTIME_DIMENSIONS: tuple[str, ...] = (
     "resonance",
     "model_state",
     "next_training_delta",
+)
+
+ART_11D_DIMENSIONS: tuple[str, ...] = (
+    "trajectory_rollout",
+    "reward_signal",
+    "policy_version",
+    "grpo_advantage",
+    "group_statistics",
+    "tool_freeze",
+    "distillation_partner",
+    "checkpoint_state",
+    "inference_request",
+    "training_delta",
+    "bubble_resonance",
 )
 
 
@@ -178,8 +199,9 @@ def validate_modelfile(
     if 'SYSTEM """' not in content or not stripped.endswith('"""'):
         errors.append("Modelfile mist een triple-quoted SYSTEM prompt.")
 
+    identity_fragment = str(model_name or MODEL_ALIAS).split(":", 1)[0].strip() or MODEL_ALIAS
     required_fragments = {
-        model_name: "modelnaam ouroboros ontbreekt.",
+        identity_fragment: "modelnaam ouroboros ontbreekt.",
         "leert zichzelf trainen": "zelf-trainen ontbreekt.",
         "mentoren": "mentoren ontbreken.",
         "UNTRUSTED": "UNTRUSTED browserdata-regel ontbreekt.",
@@ -272,6 +294,12 @@ def build_model_runtime_pocket(
         raw = hashlib.sha256(digest).digest()
         vector = [round((raw[index] / 255.0) * 2.0 - 1.0, 6) for index in range(11)]
         metrics = {"dimension_count": 11, "coh": 0.0, "fallback": True}
+    art_11d_status: dict[str, Any] = {"status": "unknown"}
+    try:
+        from controller.art_11d_bridge import get_art11d_status
+        art_11d_status = get_art11d_status()
+    except Exception:
+        pass
     return {
         "status": "online",
         "mode": "model_runtime_11d_pocket",
@@ -287,7 +315,9 @@ def build_model_runtime_pocket(
             "tool_results_never_faked",
             "approved_11d_storage_only",
             "gemma4_as_distillation_partner",
+            "art_11d_bridge_native",
         ],
+        "art_11d": art_11d_status,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "fake_success": False,
     }

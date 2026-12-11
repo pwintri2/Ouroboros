@@ -145,6 +145,8 @@ def _call_with_timeout(fn: Any, default: Any, *, timeout_seconds: float | None =
         future = _STATUS_EXECUTOR.submit(fn)
         return future.result(timeout=timeout_seconds if timeout_seconds is not None else _status_timeout_seconds())
     except concurrent.futures.TimeoutError:
+        # Do not replay an unbounded queue of stale probes after recovery.
+        future.cancel()
         return default
     except Exception:
         return default
@@ -208,6 +210,12 @@ except Exception:
     load_provider_api_keys = None
     provider_key_status = None
     save_provider_api_key = None
+
+try:
+    from controller.chess_ollama import init_chess_routes
+except Exception:
+    def init_chess_routes(*_args: Any, **_kwargs: Any) -> None:
+        return None
 
 try:
     from controller.subscription_store import (
@@ -537,6 +545,18 @@ except Exception:
         app.state.ouroboros_esoteric_routes_unavailable = True
 
 try:
+    from controller.api.art_11d_routes import init_art_11d_routes
+except Exception:
+    def init_art_11d_routes(app: Any) -> None:
+        app.state.art_11d_routes_unavailable = True
+
+try:
+    from controller.api.stream_11d_routes import init_stream_11d_routes
+except Exception:
+    def init_stream_11d_routes(app: Any) -> None:
+        app.state.stream_11d_routes_unavailable = True
+
+try:
     from controller.api.world_agent_routes import init_world_agent
     from controller.world_agent import GROK_URL, ask_grok_via_world_agent, detect_world_intent, grok_frontend_url, search_world_memory, world_agent_status
 except Exception:
@@ -559,6 +579,12 @@ except Exception:
 
     def grok_frontend_url(_question: object = "") -> str:
         return GROK_URL
+
+try:
+    from controller.ouroboros_chat import init_ouroboros_chat_routes
+except Exception:
+    def init_ouroboros_chat_routes(app: Any) -> None:
+        app.state.ouroboros_chat_routes_unavailable = True
 
 try:
     from controller.brave_search import brave_search_status, search_brave_llm_context, search_brave_web
@@ -690,6 +716,7 @@ def _build_knowledge_base() -> Any:
 
 AgentToolRegistryClass = AgentToolRegistry or _UnavailableAgentTools
 app = FastAPI()
+VPS_PUBLIC_PREFIX = "/Ouroboros"
 
 app.add_middleware(
     CORSMiddleware,
@@ -707,6 +734,13 @@ stream_storage = StreamStorage(collection=kb.collection)
 init_training(app, storage=stream_storage)
 init_browser_research(app)
 init_trainer_pipeline(app)
+try:
+    from controller.poc_demo import router_demo as _poc_demo_router
+
+    app.include_router(_poc_demo_router)
+    app.include_router(_poc_demo_router, prefix="/api/ouroboros", include_in_schema=False)
+except Exception as _poc_exc:
+    print(f"[WARN] Ambient Sentinel PoC demo router not loaded: {_poc_exc}")
 init_agent_runtime(app)
 init_agent_architecture_routes(app)
 init_connector_routes(app)
@@ -716,7 +750,13 @@ init_agents_routes(app)
 init_openhands_routes(app)
 init_ecosystem_agent_routes(app)
 init_ouroboros_esoteric(app)
+init_art_11d_routes(app)
+init_stream_11d_routes(app)
 init_world_agent(app)
+init_ouroboros_chat_routes(app)
+init_chess_routes(app, ollama_client=ollama)
+from controller.api.advice_routes import init_advice_routes
+init_advice_routes(app, base_url=getattr(ollama, "base_url", "http://127.0.0.1:11434"))
 app.state.self_modification_pipeline = {
     "status": "online",
     "approval_required": True,
@@ -733,6 +773,7 @@ agent_tools = AgentToolRegistryClass(kb=kb, storage=stream_storage, app=app)
 
 # Regiekamer / Orchestrator Instantie (Hergebruikt sandbox en reflector uit de router array)
 orchestrator = WintripOrchestrator(ollama_client=ollama, sandbox=router.sandbox, reflector=router.reflector, kb=kb, agent_tools=agent_tools)
+router.orchestrator = orchestrator
 orchestrator.active_model = "ollama"
 try:
     from controller.tool_bridge import run_tool_bridge
@@ -977,13 +1018,19 @@ def _health_payload() -> dict[str, Any]:
     return {"status": "online", "agent": "Wintrip", "memories": _safe_memory_count(), "training": "online"}
 
 
-@app.get("/status")
 @app.get("/health")
 async def health():
+    # Liveness must not depend on Chroma, Ollama or the worker pool. Detailed
+    # readiness remains available through /status and /runtime/doctor.
+    return {"status": "online", "agent": "Wintrip", "check": "liveness"}
+
+
+@app.get("/status")
+async def backend_status():
     return await asyncio.to_thread(_health_payload)
 
 @app.get("/models")
-async def get_models():
+def get_models():
     raw_models = _raw_model_names()
     models = _safe_model_names(raw_models)
     ignored = [model for model in raw_models if model not in set(models)]
@@ -998,7 +1045,7 @@ async def sandbox_shell(req: ShellCommandRequest):
     return run_safe_shell(req.command, approval=req.approval or "", timeout=req.timeout or 20)
 
 @app.get("/agent/status")
-async def agent_status():
+def agent_status():
     return agent_tools.status()
 
 @app.post("/agent/tool")
@@ -1021,7 +1068,7 @@ async def agent_train_cycle(req: TrainCycleRequest):
 @app.get("/api/ouroboros/status")
 @app.get("/api/ouroboros/model/status")
 async def ouroboros_status():
-    return _ouroboros_status_payload()
+    return await asyncio.to_thread(_ouroboros_status_payload)
 
 @app.post("/api/ouroboros/model/create")
 @app.post("/api/ouroboros/model/create-flow")
@@ -1433,7 +1480,7 @@ async def get_providers():
 
 @app.get("/api/cockpit/config")
 async def cockpit_config():
-    return _cockpit_config_payload()
+    return await asyncio.to_thread(_cockpit_config_payload)
 
 @app.post("/api/cockpit/chat")
 async def cockpit_chat(req: CockpitChatRequest):
@@ -1491,6 +1538,7 @@ async def ouroboros_trigger_actions_status():
 
 
 # --- Cline-grade agentic session/event observability ---
+@app.get(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/sessions", include_in_schema=False)
 @app.get("/api/ouroboros/agentic/sessions")
 async def ouroboros_agentic_sessions(limit: int = 20):
     from controller.agentic_event_bus import list_sessions as _list_sessions
@@ -1503,6 +1551,7 @@ async def ouroboros_agentic_sessions(limit: int = 20):
     }
 
 
+@app.get(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/sessions/{{session_id}}", include_in_schema=False)
 @app.get("/api/ouroboros/agentic/sessions/{session_id}")
 async def ouroboros_agentic_session_detail(session_id: str):
     from controller.agentic_event_bus import get_session as _get_session
@@ -1518,6 +1567,7 @@ async def ouroboros_agentic_session_detail(session_id: str):
     }
 
 
+@app.get(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/sessions/{{session_id}}/events", include_in_schema=False)
 @app.get("/api/ouroboros/agentic/sessions/{session_id}/events")
 async def ouroboros_agentic_session_events(
     session_id: str,
@@ -1551,6 +1601,7 @@ class AgenticSessionCancelRequest(BaseModel):
     reason: Optional[str] = None
 
 
+@app.post(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/sessions/{{session_id}}/cancel", include_in_schema=False)
 @app.post("/api/ouroboros/agentic/sessions/{session_id}/cancel")
 async def ouroboros_agentic_session_cancel(session_id: str, req: AgenticSessionCancelRequest | None = None):
     from controller.agentic_event_bus import request_cancel as _request_cancel
@@ -1564,6 +1615,59 @@ async def ouroboros_agentic_session_cancel(session_id: str, req: AgenticSessionC
     }
 
 
+@app.get(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/sessions/{{session_id}}/replay", include_in_schema=False)
+@app.get("/api/ouroboros/agentic/sessions/{session_id}/replay")
+async def ouroboros_agentic_session_replay(session_id: str, limit: int = 500):
+    from controller.agentic_event_bus import (
+        get_session as _get_session,
+        list_events as _list_events,
+    )
+
+    record = _get_session(session_id)
+    events = _list_events(session_id, since_sequence=0, limit=int(limit or 500), compact=False) if record else []
+    source = "memory"
+    if not events:
+        # Fallback: reconstruct from persistent JSONL session event log
+        log_path = Path(
+            os.getenv("WINTRIP_AGENTIC_SESSION_LOG")
+            or str(Path(os.getenv("WINTRIP_WORKSPACE") or "/workspace") / "out" / "agentic_sessions" / "events.jsonl")
+        )
+        if log_path.is_file():
+            reconstructed = []
+            try:
+                for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    item = json.loads(line)
+                    if isinstance(item, dict) and str(item.get("session_id") or "") == session_id:
+                        reconstructed.append(item)
+            except Exception:
+                reconstructed = []
+            if reconstructed:
+                events = reconstructed[: int(limit or 500)]
+                source = "jsonl_replay"
+    if not events and record is None:
+        return {
+            "status": "not_found",
+            "session_id": session_id,
+            "source": "none",
+            "events": [],
+            "fake_success": False,
+        }
+    return {
+        "status": "online",
+        "session_id": session_id,
+        "source": source,
+        "session": record,
+        "event_count": len(events),
+        "events": events,
+        "fake_success": False,
+        "secrets_returned": False,
+    }
+
+
+@app.get(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/sessions/{{session_id}}/diff", include_in_schema=False)
 @app.get("/api/ouroboros/agentic/sessions/{session_id}/diff")
 async def ouroboros_agentic_session_diff(session_id: str, path: str = ""):
     from controller.agentic_checkpoints import diff_for_path
@@ -1579,6 +1683,7 @@ async def ouroboros_agentic_session_diff(session_id: str, path: str = ""):
     }
 
 
+@app.get(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/sessions/{{session_id}}/files", include_in_schema=False)
 @app.get("/api/ouroboros/agentic/sessions/{session_id}/files")
 async def ouroboros_agentic_session_files(session_id: str):
     from controller.agentic_file_context import list_files
@@ -1592,6 +1697,7 @@ async def ouroboros_agentic_session_files(session_id: str):
     }
 
 
+@app.get(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/policy/commands", include_in_schema=False)
 @app.get("/api/ouroboros/agentic/policy/commands")
 async def ouroboros_agentic_policy_commands():
     from controller.agentic_command_policy import policy_snapshot
@@ -1610,6 +1716,7 @@ class AgenticCommandPolicyRequest(BaseModel):
     deny_patterns: Optional[List[str]] = None
 
 
+@app.post(f"{VPS_PUBLIC_PREFIX}/api/ouroboros/agentic/policy/commands/evaluate", include_in_schema=False)
 @app.post("/api/ouroboros/agentic/policy/commands/evaluate")
 async def ouroboros_agentic_policy_evaluate(req: AgenticCommandPolicyRequest):
     from controller.agentic_command_policy import evaluate_command, explain_verdict
@@ -1679,6 +1786,9 @@ def _ouroboros_capabilities() -> dict[str, dict[str, str]]:
         "browser_research": {"method": "POST", "path": "/api/ouroboros/research/browser"},
         "brave_search": {"method": "POST", "path": "/api/ouroboros/search/brave"},
         "brave_search_status": {"method": "GET", "path": "/api/ouroboros/search/brave/status"},
+        "stream_11d_status": {"method": "GET", "path": "/memory/stream_status"},
+        "memory_stream_ingest": {"method": "POST", "path": "/memory/stream_ingest"},
+        "memory_stream_query": {"method": "POST", "path": "/memory/stream_query"},
         "ouroboros_runtime_response": {"method": "POST", "path": "/api/ouroboros/respond"},
         "ask_chatgpt_browser": {"method": "POST", "path": "/api/ouroboros/chatgpt/browser"},
         "prompt_understanding": {"method": "POST", "path": "/api/ouroboros/prompt/understand"},
@@ -1732,6 +1842,7 @@ MULTI_API_PROVIDER_MODELS: dict[str, list[str]] = {
     "google": ["gemini-2.5-flash", "gemini-2.5-pro"],
     "xai": ["grok-3", "grok-3-mini"],
     "mistral": ["mistral-large-latest", "mistral-small-latest"],
+    "zhipu": ["glm-4-flash", "glm-4-plus", "glm-4-air", "glm-4-long"],
 }
 MULTI_API_KEY_ENV: dict[str, str] = {
     "openai": "OPENAI_API_KEY",
@@ -1740,6 +1851,7 @@ MULTI_API_KEY_ENV: dict[str, str] = {
     "google": "GOOGLE_API_KEY",
     "xai": "XAI_API_KEY",
     "mistral": "MISTRAL_API_KEY",
+    "zhipu": "ZHIPU_API_KEY",
 }
 MULTI_API_PROVIDER_LABELS: dict[str, str] = {
     "openai": "OpenAI API",
@@ -1748,6 +1860,7 @@ MULTI_API_PROVIDER_LABELS: dict[str, str] = {
     "google": "Gemini",
     "xai": "Grok",
     "mistral": "Mistral",
+    "zhipu": "GLM/Zhipu AI",
 }
 ROO_CLOUD_COCKPIT_PROVIDERS: tuple[str, ...] = ("openai", "anthropic", "google")
 OUROBOROS_RUNTIME_MODELS: tuple[str, ...] = ("living-runtime", "quantum-foam-11d")
@@ -1842,12 +1955,12 @@ def _provider_options_payload(models: Optional[list[str]] = None) -> dict[str, d
     options: dict[str, dict[str, Any]] = {
         "ollama": {
             "provider": "ollama",
-            "label": "Local Ollama",
+            "label": "Ouroboros Local AI (Ollama · OODA)",
             "available": inventory_online,
             "enabled": bool(models),
             "local_only": True,
             "models": models,
-            "default_model": _active_base(models),
+            "default_model": OUROBOROS_MODEL_NAME if OUROBOROS_MODEL_NAME in models else _active_base(models),
             "status": "online" if inventory_online else "inventory_unavailable",
             "reason": (
                 "Ollama model-inventaris is leeg of tijdelijk onbereikbaar; het lokale fallbackmodel blijft selecteerbaar."
@@ -1859,14 +1972,14 @@ def _provider_options_payload(models: Optional[list[str]] = None) -> dict[str, d
         },
         "ouroboros": {
             "provider": "ouroboros",
-            "label": "Ouroboros Runtime",
+            "label": "Ouroboros Quantum Foam (11D Telemetrie · geen LLM)",
             "available": True,
             "enabled": True,
             "local_only": True,
             "models": list(OUROBOROS_RUNTIME_MODELS),
             "default_model": "living-runtime",
             "status": "online",
-            "reason": "Lokale runtime-response uit Living Loop, Quantum Foam en 11D pockets; geen Ollama-call.",
+            "reason": "Opt-in lokale telemetrie/Quantum-Foam modus uit Living Loop en 11D pockets; geen Ollama-call of OODA-tools.",
             "llm_provider_used": False,
         },
         "roo": {
@@ -2916,6 +3029,7 @@ def _agentic_model_planner(provider: str, model: str, history: list[dict[str, st
             except Exception:
                 return ""
 
+        local_planner._is_local_ollama_planner = True
         return local_planner
 
     if provider in MULTI_API_PROVIDER_MODELS:
@@ -3360,9 +3474,9 @@ def _roo_agent_timeout_seconds() -> int:
 
 def _cockpit_chat_timeout_seconds() -> float:
     try:
-        return max(3.0, min(float(os.getenv("WINTRIP_COCKPIT_CHAT_TIMEOUT_SECONDS", "75")), 85.0))
+        return max(3.0, min(float(os.getenv("WINTRIP_COCKPIT_CHAT_TIMEOUT_SECONDS", "135")), 180.0))
     except ValueError:
-        return 75.0
+        return 135.0
 
 
 def _cockpit_slash_dispatch_timeout_seconds() -> float:

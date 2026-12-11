@@ -53,13 +53,16 @@ def codeneuron_root() -> Path:
     configured = os.getenv("WINTRIP_CODENEURON_PATH")
     if configured:
         return Path(configured).expanduser().resolve()
-    host_default = Path("/home/pwintri2/CodeNeuron")
-    if host_default.exists():
-        return host_default.resolve()
-    docker_default = Path("/codeneuron")
-    if docker_default.exists():
-        return docker_default.resolve()
-    return host_default.resolve()
+    for candidate in (
+        workspace_root() / "CodeNeuron",
+        Path("/workspace/CodeNeuron"),
+        Path("/codeneuron"),
+        Path("/var/www/philip-wintrip.nl/html/Ouroboros/CodeNeuron"),
+        Path("/home/pwintri2/CodeNeuron"),
+    ):
+        if candidate.exists():
+            return candidate.resolve()
+    return (workspace_root() / "CodeNeuron").resolve()
 
 
 def codeneuron_index_path() -> Path:
